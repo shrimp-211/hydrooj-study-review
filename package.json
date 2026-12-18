@@ -1,8 +1,12 @@
 {
   "name": "hydrooj-study-review",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "HydroOJ 域内教师学情复盘：逐次提交、知识点证据与练习建议",
   "private": true,
   "main": "index.js",
+  "license": "MPL-2.0",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test" },
+  "files": ["index.js", "query.js", "review.js", "templates", "locales"],
   "peerDependencies": { "hydrooj": "^5.1.4" }
 }
