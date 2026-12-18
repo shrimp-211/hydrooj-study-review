@@ -1,0 +1,88 @@
+{% extends "layout/basic.html" %}
+{% block content %}
+<div class="row"><div class="medium-12 columns">
+  <div class="section">
+    <div class="section__header"><h1 class="section__title">学情复盘</h1></div>
+    <div class="section__body">
+      <form method="get" action="{{ url('study_review') }}">
+        <div class="row">
+          <div class="medium-4 columns"><label>学生 UID 或用户名
+            <input name="student" class="textbox" required maxlength="80" value="{{ student }}" autocomplete="off">
+          </label></div>
+          <div class="medium-5 columns"><label>已结束的比赛 / 作业 ID（留空查普通练习）
+            <input name="tid" class="textbox" value="{{ tid }}" maxlength="24" pattern="[a-fA-F0-9]{24}" placeholder="活动网址末尾的 24 位 ID">
+          </label></div>
+          <div class="medium-3 columns"><label>每页提交数
+            <select name="size" class="select">
+              {% for choice in ['25', '50', '100'] %}<option value="{{ choice }}"{% if size == choice %} selected{% endif %}>{{ choice }} 条</option>{% endfor %}
+            </select>
+          </label></div>
+        </div>
+        <button type="submit" class="primary button">分析提交</button>
+        <a class="button" href="{{ url('study_review') }}">重置</a>
+      </form>
+      <p>仅分析本域可见记录。比赛与作业按活动分别查询，不含进行中、封榜或团队活动。</p>
+    </div>
+  </div>
+  {% if report %}
+    <div class="section">
+      <div class="section__header"><h2 class="section__title">{{ uname }} · UID {{ uid }} / {{ scope }}</h2></div>
+      <div class="section__body typo">
+        {% if report.total %}
+          <p><strong>{{ report.summary }}</strong></p>
+          <p>可分析源码 {{ report.readable }} 条；{{ report.unknown }} 条未计成败（待评测、系统错误或其他状态）。本页按题归组，不跨页推断首次通过或独立完成情况。</p>
+          <p><a href="{{ url('study_review', query={student: uid, tid: tid, size: size, before: before, format: 'txt'}) }}">导出本页文字摘要</a></p>
+        {% else %}<p>这个范围内暂无可见记录。请核对学生及活动 ID，或更换查询范围。</p>{% endif %}
+        {% if before %}<a class="button" href="{{ url('study_review', query={student: uid, tid: tid, size: size}) }}">回到最新</a>{% endif %}
+        {% if next %}<a class="button" href="{{ url('study_review', query={student: uid, tid: tid, size: size, before: next}) }}">查看更早提交</a>{% endif %}
+      </div>
+    </div>
+    {% if report.total %}
+      <div class="section">
+        <div class="section__header"><h2 class="section__title">下一步练什么</h2></div>
+        <div class="section__body typo">
+          <p>{{ report.next }} 以下是排查方向，不是已确认的错误原因。</p>
+          {% for item in report.focus %}
+            <h3>{{ loop.index }}. {{ item.name }}</h3>
+            <p>涉及 {{ item.problems }} 题、{{ item.count }} 次提交；{{ item.pending }} 题最后一次仍有此类错误。 <a href="{{ url('record_detail', rid=item.example) }}">查看原提交</a></p>
+            <p><strong>练习：</strong>{{ item.tip }}<br><strong>验收：</strong>{{ item.check }}</p>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="section">
+        <div class="section__header"><h2 class="section__title">知识点证据</h2></div>
+        <div class="section__body typo">
+          <p>题目标签表示练习范围，不能证明用了该算法。代码线索只识别部分 C/C++ 写法。重复提交不增加题数。</p>
+          {% for entries in [report.tags, report.signals] %}
+            <h3>{{ '题库标签' if loop.first else '代码线索' }}</h3>
+            {% if entries.length %}
+            <ul>{% for item in entries %}
+              <li><strong>{{ item.name }}</strong> · {{ item.passed }} / {{ item.total }} 题有通过证据。
+                {% if not item.passed %}先复现基础例题。{% elif item.passed == 1 %}仅单题通过，换题验证。{% else %}有跨题通过记录，可用新情境复测。{% endif %}
+              </li>
+            {% endfor %}</ul>
+            {% else %}<p>暂无可用证据。</p>{% endif %}
+          {% endfor %}
+        </div>
+      </div>
+      <div class="section">
+        <div class="section__header"><h2 class="section__title">逐题回看 · 旧到新</h2></div>
+        <div class="section__body typo">
+          <p>展开题目查看每次提交，点击状态返回 OJ 的评测详情。时间为 UTC。</p>
+          {% for g in report.groups %}
+            <details{% if loop.first %} open{% endif %}>
+              <summary><strong>{{ g.pid }} · {{ g.title }}</strong>　{{ g.sequence }}</summary>
+              <ol>{% for row in g.rows %}
+                <li><a href="{{ url('record_detail', rid=row.id) }}">{{ row.status }}</a> · {{ row.date }} · {{ row.lang }} · {{ row.score }} 分 · 测试点通过 {{ row.tests }}<br>
+                  {{ row.change }}{% if row.features %} · {{ row.features }}{% endif %}
+                  {% if row.direction %}<br>排查：{{ row.direction }}。{% endif %}{{ row.clue }}
+                </li>
+              {% endfor %}</ol>
+            </details>
+          {% endfor %}
+        </div>
+      </div>
+    {% endif %}
+  {% endif %}
+</div></div>
+{% endblock %}

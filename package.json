@@ -1,0 +1,8 @@
+{
+  "name": "hydrooj-study-review",
+  "version": "1.0.0",
+  "description": "HydroOJ 域内教师学情复盘：逐次提交、知识点证据与练习建议",
+  "private": true,
+  "main": "index.js",
+  "peerDependencies": { "hydrooj": "^5.1.4" }
+}
