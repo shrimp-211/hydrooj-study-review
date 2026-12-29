@@ -1,0 +1,99 @@
+{% extends "layout/basic.html" %}
+{% macro lineSpan(pair) -%}
+  {%- if pair -%}第 {{ pair[0] }}{% if pair[0] != pair[1] %}–{{ pair[1] }}{% endif %} 行
+  {%- else -%}无剩余行{%- endif -%}
+{%- endmacro %}
+{% block content %}
+{% include "study_review_style.html" %}
+<div class="row"><div class="medium-12 columns">
+  <div class="sr-review">
+    <section class="section sr-panel">
+      <div class="sr-heading">
+        <h1>AI 错因诊断</h1>
+        <a class="sr-link" href="{{ url('study_review', query=back) }}">回看本题提交</a>
+      </div>
+      <div class="sr-row">
+        <strong>{{ pid }} · {{ title }}</strong>
+        <a class="sr-link" href="{{ url('record_detail', rid=rid) }}">目标提交 · {{ status }}</a>
+        {% if compare %}<a class="sr-link" href="{{ url('record_detail', rid=compare) }}">对照提交 · {{ compareStatus }}</a>{% endif %}
+      </div>
+      {% if error %}
+        <p class="sr-notice">{{ error }}</p>
+        <p>原复盘页仍保留本地分析。请返回原页再次选择提交。</p>
+      {% else %}
+        <div class="sr-plan">
+          <strong>评测记录</strong>
+          {% for f in [targetFacts, referenceFacts] %}
+            {% if f %}
+              <div class="sr-row">
+                <span>{{ '目标版本' if loop.first else ('较早对照' if earlier else '较晚对照') }}</span>
+                <span>{{ f.language }} · {{ f.verdict }}</span>
+                {% if f.score is defined %}<span>{{ f.score }} 分</span>{% endif %}
+                {% if f.tests %}<span>测试点 {{ f.tests.passed }}/{{ f.tests.total }}</span>{% endif %}
+              </div>
+            {% endif %}
+          {% endfor %}
+          {% if changes %}
+            {% if changes.identical %}
+              <p>两版源码逐行相同。若判定不同，请先核对评测条件。</p>
+            {% else %}
+              <p>去掉相同首尾行后，目标版本为{{ lineSpan(changes.target) }}，对照版本为{{ lineSpan(changes.comparison) }}。</p>
+            {% endif %}
+          {% endif %}
+        </div>
+        <p class="sr-muted">{{ aiModelName }} · 以下为模型推断，需结合原题和源码复核。仅在原文中找到对应片段时显示行号。</p>
+        {% if not hasStatement %}<p class="sr-notice">没有可用的文字题面，无法核对完整题意。</p>
+        {% elif truncated %}<p class="sr-notice">题面已截短，请核对未包含的约束和样例。</p>{% endif %}
+        <p class="sr-answer-text"><strong>{{ answer.summary }}</strong></p>
+      {% endif %}
+    </section>
+    {% if answer %}
+      <div class="sr-columns">
+        <div>
+          <section class="section sr-panel">
+            <h2>可疑位置与验证方法</h2>
+            {% for issue in answer.issues %}
+              <article class="sr-problem">
+                <div class="sr-row">
+                  <strong>{{ issue.kind }}</strong>
+                  {% if issue.line %}
+                    <a class="sr-badge sr-pending" href="{{ url('record_detail', rid=rid) }}">第 {{ issue.line }} 行 · 片段匹配</a>
+                  {% else %}
+                    <span class="sr-badge">未定位到具体行</span>
+                  {% endif %}
+                </div>
+                <p class="sr-answer-text">{{ issue.why }}</p>
+                <p class="sr-answer-text"><strong>验证</strong>　{{ issue.check }}</p>
+              </article>
+            {% else %}
+              <p>暂时没有足够证据定位错误，请对照题目约束和评测结果继续排查。</p>
+            {% endfor %}
+            {% if answer.comparison %}
+              <h3>版本对照</h3>
+              <p class="sr-answer-text">{{ answer.comparison }}</p>
+            {% endif %}
+          </section>
+          {% if answer.example %}
+            <section class="section sr-panel">
+              <div class="sr-heading"><h2>候选反例</h2><span class="sr-badge sr-pending">模型构造 · 未运行</span></div>
+              <div class="sr-tests">
+                <div>输入<pre>{{ answer.example.input }}</pre></div>
+                <div>预期输出<pre>{{ answer.example.expected }}</pre></div>
+              </div>
+              <p class="sr-answer-text">{{ answer.example.reason }}</p>
+            </section>
+          {% endif %}
+        </div>
+        <aside>
+          <section class="section sr-panel">
+            <h2>给学生的提示</h2>
+            <p class="sr-answer-text">{{ answer.hint or '请先手推最小输入，并指出第一个偏离预期的状态。' }}</p>
+            <h3>教师追问</h3>
+            <p class="sr-answer-text">{{ answer.question or '你会用哪组输入验证自己的修改？为什么？' }}</p>
+          </section>
+        </aside>
+      </div>
+    {% endif %}
+  </div>
+</div></div>
+{% endblock %}

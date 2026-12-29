@@ -48,10 +48,32 @@
   .sr-metrics > div { padding: 12px 16px; background: var(--sr-surface); border-radius: 6px; font-size: 13px; }
   .sr-metrics strong { display: block; font-size: 27px; line-height: 1.25; margin-top: 4px; }
   .sr-columns { display: grid; align-items: start; grid-template-columns: minmax(0,1.65fr) minmax(0,1fr); gap: 18px; }
+  .sr-review .sr-notice { padding: 10px 14px; background: var(--sr-warn-bg); color: var(--sr-warn); margin-bottom: 12px; }
+  .sr-review .sr-tabs { display: flex; gap: 5px 12px; flex-wrap: wrap; margin-bottom: 10px; }
+  .sr-review .sr-tabs a { color: var(--sr-muted); font-size: 13px; padding: 6px 0; border-bottom: 2px solid transparent; }
+  .sr-review .sr-tabs a[aria-current] { color: var(--sr-link); border-color: currentColor; font-weight: 600; }
+  .sr-review .sr-problem { border-top: 1px solid var(--sr-line); padding: 14px 0; }
+  .sr-review .sr-problem .sr-heading { margin: 0 0 5px; gap: 2px 10px; }
+  .sr-review .sr-problem h3 { margin: 0; }
+  .sr-review .sr-problem h3 a { font-size: 16px; font-weight: 600; }
+  .sr-review .sr-plan { padding: 8px 12px; background: var(--sr-surface); margin: 10px 0; border-radius: 5px; font-size: 13px; }
+  .sr-review .sr-plan p { margin: 2px 0; }
+  .sr-review .sr-plan strong { margin-right: 10px; }
+  .sr-review .sr-pair { display: inline-flex; gap: 6px; align-items: center; }
   .sr-review .sr-item { border-top: 1px solid var(--sr-line); }
   .sr-review .sr-item[open] { padding-bottom: 10px; }
   .sr-review summary { display: list-item; cursor: pointer; padding: 12px 0; }
   .sr-review summary::marker { color: var(--sr-muted); }
+  .sr-review .sr-answer summary { color: var(--sr-link); padding: 5px 0; }
+  .sr-review .sr-answer p { padding: 8px 12px; background: var(--sr-surface); }
+  .sr-review .sr-ai summary { padding: 6px 0; color: var(--sr-link); font-weight: 600; }
+  .sr-review .sr-ai form { padding: 12px; border: 1px solid var(--sr-line); border-radius: 6px; }
+  .sr-review .sr-ai .button { margin-top: 8px; }
+  .sr-review .sr-compare { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; cursor: pointer; }
+  .sr-compare input { flex: none; margin-top: 3px; }
+  .sr-review .sr-answer-text { white-space: pre-wrap; }
+  .sr-review .sr-tests { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+  .sr-review .sr-tests pre { margin: 5px 0; background: var(--sr-surface); padding: 12px; white-space: pre-wrap; }
   .sr-seq { display: block; padding-left: 18px; margin-top: 4px; }
   .sr-review .sr-badge { display: inline-block; border-radius: 4px; padding: 1px 7px; background: var(--sr-surface); color: var(--sr-muted); font-size: 12px; font-weight: 600; }
   .sr-review summary .sr-badge { margin-left: 5px; }

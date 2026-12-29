@@ -1,0 +1,77 @@
+{% set stats = overview.summary %}
+<section class="section sr-panel">
+  <div class="sr-heading">
+    <h2>{{ uname }} <span class="sr-muted">UID {{ uid }} · {{ scope }} · 跨页总览</span></h2>
+    <div class="sr-row">
+      {% if overview.pinned %}<a class="sr-link" href="{{ url('study_review', query=overview.refresh) }}">刷新总览</a>{% endif %}
+      <a class="sr-link" href="{{ url('study_review', query=detail) }}">按提交查看</a>
+    </div>
+  </div>
+  {% if overview.truncated %}
+    <p class="sr-notice">匹配的提交超过 {{ overview.limit }} 条，仅分析最近 {{ overview.limit }} 条中的可见记录。缩小日期范围可查看更早的提交。</p>
+  {% elif overview.pinned %}
+    <p class="sr-muted">当前沿用上次选定的提交区间，最多 {{ overview.limit }} 条。刷新总览可查看更新。</p>
+  {% endif %}
+  {% if stats.total %}
+    <div class="sr-metrics">
+      <div><span>可见提交</span><strong>{{ stats.total }}</strong></div>
+      <div><span>涉及题目</span><strong>{{ overview.totalProblems }}</strong></div>
+      <div class="sr-passed"><span>最新有效通过</span><strong>{{ stats.solved }}</strong></div>
+      <div class="sr-pending"><span>待复盘</span><strong>{{ stats.pending }}</strong></div>
+    </div>
+    <p>{{ stats.recovered }} 题曾从错误改到通过，{{ stats.regressed }} 题通过后再次出错且仍未改对。{{ stats.unjudged }} 题暂无有效结果。</p>
+    <p class="sr-muted">{{ stats.start }} 至 {{ stats.end }} · 同题跨页合并。{{ stats.unknown }} 条评测中或异常记录标为 ?，不计入连续错误次数。</p>
+    <nav class="sr-actions sr-jump" aria-label="总览内容">
+      <a class="sr-link" href="#sr-list">题目清单</a>
+      <a class="sr-link" href="#sr-topics">知识点复测</a>
+    </nav>
+  {% else %}
+    <p>当前范围暂无可见记录，请核对学生、题号和日期。</p>
+  {% endif %}
+</section>
+{% if stats.total %}
+  <div class="sr-columns">
+    <section class="section sr-panel">
+      <div class="sr-heading">
+        <h2 id="sr-list">题目清单</h2>
+        {% if overview.csv %}
+          <a class="sr-link" href="{{ url('study_review', query=overview.csv) }}">导出筛选结果 CSV（{{ overview.matched }} 题）</a>
+        {% endif %}
+      </div>
+      <nav class="sr-tabs" aria-label="筛选题目">
+        {% for tab in overview.tabs %}
+          <a href="{{ url('study_review', query=tab.query) }}#sr-list"{% if tab.active %} aria-current="page"{% endif %}>{{ tab.name }} <b>{{ tab.count }}</b></a>
+        {% endfor %}
+      </nav>
+      <p class="sr-muted">筛选仅影响清单与 CSV。优先看通过后再出错的题，再按连续未通过次数排序。连续同类错误指最近至少两次有效评测的错误状态相同，原因可能不同。</p>
+      {% for g in overview.rows %}
+        <article class="sr-problem">
+          <div class="sr-heading">
+            <h3><a class="sr-link" href="{{ url('study_review', query=g.detail) }}#sr-history">{{ g.pid }} · {{ g.title }}</a></h3>
+            <span class="sr-badge sr-{{ g.outcome }}">{{ g.label }}</span>
+          </div>
+          <div class="sr-row sr-muted">
+            <span>{{ g.total }} 次提交 · {{ g.preview }}</span>
+            {% if g.date %}<time>{{ g.date }}</time>{% endif %}
+          </div>
+          {% include "study_review_plan.html" %}
+          <a class="sr-link" href="{{ url('study_review', query=g.detail) }}#sr-history">{{ '查看改动与 AI 诊断' if ai and (g.streak or g.corrections) else '查看改动与测试点' }} →</a>
+        </article>
+      {% else %}
+        <p>没有符合“{{ overview.stateLabel }}”的题目。</p>
+      {% endfor %}
+      {% if overview.pages > 1 %}
+        <nav class="sr-actions" aria-label="清单翻页">
+          {% if overview.previous %}<a class="button" href="{{ url('study_review', query=overview.previous) }}#sr-list">上一页</a>{% endif %}
+          <span>第 {{ overview.current }} / {{ overview.pages }} 页</span>
+          {% if overview.next %}<a class="button" href="{{ url('study_review', query=overview.next) }}#sr-list">下一页</a>{% endif %}
+          <a class="sr-link" href="#sr-list">回到筛选</a>
+        </nav>
+      {% endif %}
+    </section>
+    <aside>
+      {% set topics = stats.topics %}
+      {% include "study_review_topics.html" %}
+    </aside>
+  </div>
+{% endif %}

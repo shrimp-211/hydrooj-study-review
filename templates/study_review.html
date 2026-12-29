@@ -25,25 +25,34 @@
           <label>结束日期
             <input name="to" type="date" class="textbox" min="1970-01-01" max="2105-12-31" value="{{ to }}">
           </label>
-          <label>每页提交
+          <label>每页条数
             <select name="size" class="select">
               {% for choice in ['25', '50', '100'] %}<option value="{{ choice }}"{% if size == choice %} selected{% endif %}>{{ choice }} 条</option>{% endfor %}
             </select>
           </label>
         </div>
         <div class="sr-actions">
-          <button type="submit" class="primary button">分析提交</button>
-          <a class="button" href="{{ url('study_review') }}">重置</a>
-          <span class="sr-muted">仅查本域可见记录。仅支持已结束、未封榜的个人比赛或作业。</span>
+          <button type="submit" name="view" value="overview" class="primary button">跨页总览</button>
+          <button type="submit" name="view" value="detail" class="button">逐次复盘</button>
+          <a class="sr-link" href="{{ url('study_review') }}">重置</a>
+          <span class="sr-muted">活动仅限已结束、未封榜的个人比赛或作业。</span>
         </div>
+        {% if not report and not overview %}
+          <p class="sr-muted">用跨页总览找出仍未改对的题，按知识点安排复测。用逐次复盘查看源码改动和测试点变化。</p>
+        {% endif %}
       </form>
     </section>
 
-    {% if report %}
+    {% if overview %}
+      {% include "study_review_overview.html" %}
+    {% elif report %}
     <section class="section sr-panel">
       <div class="sr-heading">
         <h2>{{ uname }} <span class="sr-muted">UID {{ uid }} · {{ scope }}</span></h2>
-        {% if download %}<a class="sr-link" href="{{ url('study_review', query=download) }}">导出本页 TXT</a>{% endif %}
+        <div class="sr-row">
+          <a class="sr-link" href="{{ url('study_review', query=summaryLink) }}{% if fromOverview %}#sr-list{% endif %}">{{ '返回原清单' if fromOverview else '跨页总览' }}</a>
+          {% if download %}<a class="sr-link" href="{{ url('study_review', query=download) }}">导出本页 TXT</a>{% endif %}
+        </div>
       </div>
       {% if report.total %}
         <div class="sr-metrics">
@@ -61,6 +70,7 @@
         <nav class="sr-actions sr-jump" aria-label="复盘内容">
           <a class="sr-link" href="#sr-history">逐题回看</a>
           <a class="sr-link" href="#sr-practice">练习建议</a>
+          <a class="sr-link" href="#sr-topics">知识点复测</a>
           <a class="sr-link" href="#sr-signals">知识点证据</a>
         </nav>
       {% endif %}
@@ -76,8 +86,17 @@
     {% if report.total %}
     <div class="sr-columns">
       <section class="section sr-panel">
-        <h2 id="sr-history">逐题回看</h2>
+        <div class="sr-heading">
+          <h2 id="sr-history">逐题回看</h2>
+          {% if fromOverview %}<a class="sr-link" href="{{ url('study_review', query=summaryLink) }}#sr-list">返回原清单</a>{% endif %}
+        </div>
+        {% if fromOverview %}<p class="sr-muted">仅显示总览固定区间内的本题提交。此处结论按当前页计算。</p>{% endif %}
         <p class="sr-muted">待复盘的题排在前面。展开看提交过程，点击评测结果查看原提交。? 表示评测中、系统错误等未计成败的状态。</p>
+        {% if ai %}
+          <p class="sr-muted">在错误提交下展开 AI 错因诊断。仅支持可读取且不超过 {{ ai.maxCode }} 个字符单元、{{ ai.maxLines }} 行的源码。</p>
+        {% elif report.focus.length %}
+          <p class="sr-muted">当前账号未启用 AI 错因诊断。下方为本地规则分析。</p>
+        {% endif %}
         {% for g in report.groups %}
         <details class="sr-item"{% if loop.first %} open{% endif %}>
           <summary>
@@ -85,6 +104,7 @@
             <span class="sr-badge sr-{{ g.outcome }}">{{ g.label }}</span>
             <span class="sr-seq">{{ g.rows.length }} 次提交　{{ g.preview }}</span>
           </summary>
+          {% include "study_review_plan.html" %}
           <ol class="sr-timeline">
             {% for row in g.rows %}
               <li>
@@ -96,7 +116,30 @@
                   {% if row.tests != '—' %}<span>测试点 {{ row.tests }}</span>{% endif %}
                 </div>
                 <p class="sr-muted">{{ row.change }}{% if row.features %} · {{ row.features }}{% endif %}</p>
+                {% if row.feedback %}<p>{{ row.feedback }}</p>{% endif %}
                 {% if row.direction %}<p>排查方向 · {{ row.direction }}{% if row.clue %}。{{ row.clue }}{% endif %}</p>{% endif %}
+                {% if ai and row.diagnosable %}
+                  <details class="sr-ai">
+                    <summary>AI 错因诊断</summary>
+                    <form method="post" action="{{ url('study_review') }}" target="_blank" rel="noopener">
+                      <input type="hidden" name="student" value="{{ uid }}">
+                      <input type="hidden" name="tid" value="{{ tid }}">
+                      <input type="hidden" name="pid" value="{{ g.docId }}">
+                      <input type="hidden" name="from" value="{{ from }}">
+                      <input type="hidden" name="to" value="{{ to }}">
+                      <input type="hidden" name="rid" value="{{ row.id }}">
+                      <p>本次将向 <strong>{{ ai.host }}</strong> 的 {{ ai.model }} 发送题名、文字题面节选、题目标签、本次源码、评测统计及首条编译错误（如有）。</p>
+                      {% if row.comparison %}
+                        <label class="sr-compare">
+                          <input type="checkbox" name="compare" value="{{ row.comparison.id }}">
+                          <span>附带 {{ row.comparison.date }} 的 {{ row.comparison.status }} 版本作对照（含源码）</span>
+                        </label>
+                      {% endif %}
+                      <p class="sr-muted">提交前请确认有权发送，检查源码和题面是否含个人信息。模型调用可能产生费用，结果在新标签页打开。</p>
+                      <button class="primary button" type="submit" name="consent" value="send">确认发送并诊断</button>
+                    </form>
+                  </details>
+                {% endif %}
               </li>
             {% endfor %}
           </ol>
@@ -122,6 +165,8 @@
           {% endfor %}
           {% if report.focus.length %}<p class="sr-muted">建议供排查参考，具体原因需结合原题与代码核对。</p>{% endif %}
         </section>
+        {% set topics = report.topics %}
+        {% include "study_review_topics.html" %}
         <section class="section sr-panel">
           <h2 id="sr-signals">知识点证据</h2>
           <p class="sr-muted">按题去重，显示有通过记录的题数 / 涉及题数。标签表示练习范围，代码线索只识别部分 C/C++ 写法。</p>

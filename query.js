@@ -2,6 +2,7 @@
 
 const { ObjectId, STATUS, ValidationError } = require('hydrooj');
 const { MAX_SOURCE, UTC_OFFSET_MS } = require('./review');
+const { OVERVIEW_LIMIT, filters } = require('./overview');
 
 const ID = /^[a-f\d]{24}$/i;
 const DAY = 86400000;
@@ -34,10 +35,24 @@ function parseQuery(args) {
   const after = arg(args.after, 'after', 24);
   const format = arg(args.format, 'format', 3);
   const span = arg(args.span, 'span', 49).toLowerCase();
+  const view = arg(args.view, 'view', 8) || 'detail';
+  const state = arg(args.state, 'state', 10);
+  const part = arg(args.part, 'part', 2);
+  const focus = arg(args.focus, 'focus', 16);
+  const overview = view === 'overview';
   if (/^\d+$/.test(student) && (!Number.isSafeInteger(+student) || +student < 1)) throw new ValidationError('student');
   if (tid && (!ID.test(tid) || /^0{23}/.test(tid))) throw new ValidationError('tid');
   if (!['25', '50', '100'].includes(size)) throw new ValidationError('size');
-  if (format && format !== 'txt') throw new ValidationError('format');
+  if (!['detail', 'overview'].includes(view)) throw new ValidationError('view');
+  if (format && format !== (overview ? 'csv' : 'txt')) throw new ValidationError('format');
+  if (overview && (before || after)) throw new ValidationError('view');
+  if (focus && (overview || !span || format || !/^[1-9]\d*$/.test(focus) || !Number.isSafeInteger(+focus))) {
+    throw new ValidationError('focus');
+  }
+  if (state && ((!overview && !focus) || !Object.hasOwn(filters, state))) throw new ValidationError('state');
+  if (part && ((!overview && !focus) || format || !/^[1-9]\d*$/.test(part) || +part > Math.ceil(OVERVIEW_LIMIT / +size))) {
+    throw new ValidationError('part');
+  }
   if (before && !ID.test(before)) throw new ValidationError('before');
   if (after && (before || !ID.test(after))) throw new ValidationError('after');
 
@@ -51,13 +66,31 @@ function parseQuery(args) {
   if (after) bounds.$gt = new ObjectId(after);
   if (span) {
     const [lo, hi] = span.split('-');
-    if (format !== 'txt' || before || after || !ID.test(lo) || !ID.test(hi) || lo > hi) {
+    if ((!overview && !focus && (format !== 'txt' || before || after)) || !ID.test(lo) || !ID.test(hi) || lo > hi) {
       throw new ValidationError('span');
     }
     if (!bounds.$gte || lo > String(bounds.$gte)) bounds.$gte = new ObjectId(lo);
     bounds.$lte = new ObjectId(hi);
   }
-  return { fields: { student, tid, pid, size, from, to }, bounds, before, after, format };
+  return {
+    fields: { student, tid, pid, size, from, to }, bounds, before, after, format,
+    overview, state, part: +part || 1, focus, span,
+  };
+}
+
+// Only identifiers come from the form. Reload authorized records rather than
+// accepting a client-provided prompt, code, model or destination.
+function parseDiagnosis(body) {
+  if (body?.consent !== 'send') throw new ValidationError('consent');
+  const { student, tid, pid, from, to } = body;
+  const options = parseQuery({ student, tid, pid, from, to });
+  if (!/^\d+$/.test(options.fields.student)) throw new ValidationError('student');
+  if (!/^[1-9]\d*$/.test(options.fields.pid) || !Number.isSafeInteger(+pid)) throw new ValidationError('pid');
+  const rid = arg(body.rid, 'rid', 24).toLowerCase();
+  const compare = arg(body.compare, 'compare', 24).toLowerCase();
+  if (!ID.test(rid) || (compare && (!ID.test(compare) || rid === compare))) throw new ValidationError('rid');
+  options.bounds.$in = [rid, compare].filter(Boolean).map(id => new ObjectId(id));
+  return { ...options, rid, compare };
 }
 
 // Limit data on the database side. Never transfer test case payloads or an
@@ -67,8 +100,9 @@ const textPrefix = (field, max) => ({
   $cond: [{ $eq: [{ $type: field }, 'string'] }, { $substrCP: [field, 0, max] }, ''],
 });
 
+const metadata = { _id: 1, domainId: 1, uid: 1, contest: 1, pid: 1, status: 1 };
 const projection = {
-  _id: 1, domainId: 1, uid: 1, contest: 1, pid: 1, status: 1, score: 1, lang: 1,
+  ...metadata, score: 1, lang: 1,
   testTotal: { $size: arrayOrEmpty('$testCases') },
   testPassed: { $size: { $filter: {
     input: arrayOrEmpty('$testCases'), as: 'tc', cond: { $eq: ['$$tc.status', STATUS.STATUS_ACCEPTED] },
@@ -81,4 +115,4 @@ const projection = {
   code: textPrefix('$code', MAX_SOURCE + 1),
 };
 
-module.exports = { parseQuery, projection };
+module.exports = { parseQuery, parseDiagnosis, metadata, projection };

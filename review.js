@@ -1,5 +1,8 @@
 'use strict';
 
+const { groupAttempts, outcome, byOutcome, topicEvidence } = require('./outcomes');
+const { practice } = require('./practice');
+
 const MAX_SOURCE = 32768;
 const UTC_OFFSET_MS = 8 * 3600000;
 
@@ -10,6 +13,9 @@ function localTime(id) {
 const guidance = {
   boundary: ['临界值与循环边界', '分别手推小于、等于和大于边界的输入，解释循环最后一次访问的位置。', '换一道区间统计题，先说清端点是否包含，再提交并解释反例。'],
   width: ['整数范围与中间结果', '计算结果上界和每次乘法的上界，检查是否在运算前就需要提升类型。', '做一道大数累加变式，写出最大合法输入及预期输出。'],
+  logic: ['逻辑条件', '列出两个子条件的四种真假组合，逐一核对分支。', '构造仅一个子条件为真的输入，解释与、或的差别。'],
+  equality: ['赋值与判等', '检查条件表达式是否改写了变量，跟踪分支前后的值。', '分别用相等和不相等的输入验证，解释赋值与判等的结果。'],
+  header: ['头文件与依赖', '检查首条报错中的头文件名、路径和评测语言。', '在相同语言标准下用最少依赖完成编译。'],
   declaration: ['声明与作用域', '在编译器指出的位置查找变量声明、拼写和作用域。', '重写含嵌套分支的统计程序，能说明每个变量的作用范围。'],
   syntax: ['语句结构', '根据第一条编译错误回看前一行，配对括号并核对分号。', '独立完成两段控制流代码，提交前先在本地编译。'],
   types: ['类型与函数参数', '列出实参、形参、表达式与返回值的类型。', '完成一道混合运算题并解释类型转换对结果的影响。'],
@@ -26,6 +32,7 @@ function compilerKey(texts) {
   const first = (Array.isArray(texts) ? texts.slice(0, 4) : [])
     .filter(x => typeof x === 'string').map(x => x.slice(0, 8192)).join('\n').slice(0, 8192)
     .split('\n').find(line => /error:|错误[:：]/i.test(line)) || '';
+  if (/no such file or directory|file not found|找不到.*文件/i.test(first)) return 'header';
   if (/not declared|undeclared|not defined|未声明/i.test(first)) return 'declaration';
   if (/cannot convert|no matching function|invalid operands|类型不匹配/i.test(first)) return 'types';
   if (/expected|syntaxerror|缺少/i.test(first)) return 'syntax';
@@ -42,16 +49,22 @@ function features(code) {
   return [
     ['循环', /\b(?:for|while)\s*\(/], ['下标或数组声明', /\w\s*\[/],
     ['排序函数', /\b(?:stable_)?sort\s*\(/], ['二分库函数', /\b(?:lower_bound|upper_bound|binary_search)\s*\(/],
+    ['集合容器', /\b(?:unordered_)?(?:multi)?set\s*</], ['双端队列', /\bdeque\s*</],
+    ['最大公约数函数', /\b(?:__)?gcd\s*\(/], ['累加函数', /\b(?:accumulate|partial_sum)\s*\(/],
     ['队列', /\b(?:priority_)?queue\s*</], ['栈', /\bstack\s*</], ['映射容器', /\b(?:unordered_)?map\s*</],
   ].filter(([, regex]) => regex.test(s)).map(([label]) => label);
 }
 
 function singleEdit(oldCode, newCode) {
-  const tokens = /\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\blong\s+long\b|\w+|<<|>>|[!<>=]=|\S/g;
+  const tokens = /\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\blong\s+long\b|\w+|<<|>>|&&|\|\||[!<>=]=|\S/g;
   const a = oldCode.match(tokens) || [], b = newCode.match(tokens) || [];
   if (a.length !== b.length) return null;
   const i = a.findIndex((v, j) => v !== b[j]);
   if (i < 0 || a.some((v, j) => j !== i && v !== b[j])) return null;
+  if (a[i] === '=' && b[i] === '==') return { key: 'equality', label: '= → ==' };
+  if (['&&', '||'].includes(a[i]) && ['&&', '||'].includes(b[i])) {
+    return { key: 'logic', label: a[i] + ' → ' + b[i] };
+  }
   const ops = ['<', '>', '<=', '>=', '==', '!='];
   if (ops.includes(a[i]) && ops.includes(b[i])) return { key: 'boundary', label: `${a[i]} → ${b[i]}` };
   if (a[i] === 'int' && /^long\s+long$/.test(b[i])) return { key: 'width', label: 'int → long long' };
@@ -69,6 +82,62 @@ function change(prev, r) {
   return `首处变化：第 ${i + 1} 行`;
 }
 
+function validTests(r, status) {
+  return !['?', 'CE'].includes(status) && Number.isSafeInteger(r.testTotal) && r.testTotal > 0
+    && Number.isSafeInteger(r.testPassed) && r.testPassed >= 0 && r.testPassed <= r.testTotal;
+}
+
+function feedback(prev, current) {
+  if (!prev || prev.record.lang !== current.record.lang) return '';
+  const a = prev.record, b = current.record;
+  if (['?', 'CE'].includes(prev.status) || ['?', 'CE'].includes(current.status)) return '';
+  if (source(a) && a.code === b.code && current.status === prev.status && current.status !== 'AC') {
+    return '相邻两次源码和错误状态均相同，先用本地用例复现。';
+  }
+  if (!validTests(a, prev.status) || !validTests(b, current.status) || a.testTotal !== b.testTotal) return '';
+  const delta = b.testPassed - a.testPassed;
+  if (!delta) return '';
+  return '比上一版' + (delta > 0 ? '多' : '少') + '通过 ' + Math.abs(delta) + ' 个测试点。';
+}
+
+function describe(attempts, result) {
+  const { last, lastPass, priorError, correction, streak, repeated, regressed, corrections } = result;
+  const current = attempts[last];
+  const p = attempts[0].problem;
+  const g = {
+    docId: p.docId, pid: p.pid || String(p.docId), title: p.title,
+    outcome: result.outcome, label: result.label, regressed, streak, repeated, corrections,
+    total: attempts.length, accepted: result.accepted, unknown: result.unknown,
+    latest: current?.status || '?', date: current ? localTime(current.record._id) : '',
+    preview: (attempts.length > 6 ? '… → ' : '') + attempts.slice(-6).map(a => a.status).join(' → '),
+  };
+  if (!current) {
+    g.reason = '没有可用的评测结论';
+    g.action = '等评测完成或核对系统状态。';
+    return g;
+  }
+  g.example = String(current.record._id);
+  const exercise = practice(p.tag);
+  if (streak) {
+    g.reason = (regressed ? '曾通过，' : '') + '连续 ' + streak + ' 次未通过';
+    if (repeated > 1) g.reason += '，最近 ' + repeated + ' 次均为 ' + current.status;
+    if (regressed) g.baseline = String(attempts[lastPass].record._id);
+    const prompt = exercise && current.status === 'WA'
+      ? '用「' + exercise.tag + '」小练习复测。' + exercise.question
+      : guidance[current.status][1];
+    g.action = (regressed ? '对照上次 AC 的版本。' : '') + prompt;
+  } else if (corrections) {
+    g.reason = '有 ' + corrections + ' 次从错误改到通过';
+    g.baseline = String(attempts[priorError].record._id);
+    g.example = String(attempts[correction].record._id);
+    g.action = exercise ? exercise.question : guidance[attempts[priorError].status][2];
+  } else {
+    g.reason = '样本中有效提交均通过';
+    g.action = exercise?.question || '请学生解释解法、边界条件与复杂度。';
+  }
+  return g;
+}
+
 function count(map, key, ac) {
   if (!map.has(key)) map.set(key, { name: key, total: 0, passed: 0 });
   const item = map.get(key);
@@ -77,31 +146,37 @@ function count(map, key, ac) {
 }
 
 // Input is ordered newest first; each distinct problem contributes at most once per signal.
-function analyze(input) {
-  const grouped = new Map(), issues = new Map(), tags = new Map(), signals = new Map(), seen = new Set();
-  for (const entry of input) {
-    const { record: r } = entry;
-    if (seen.has(String(r._id))) continue;
-    seen.add(String(r._id));
-    if (!grouped.has(r.pid)) grouped.set(r.pid, []);
-    grouped.get(r.pid).push(entry);
-  }
+function analyze(input, { overview = false } = {}) {
+  const issues = new Map(), tags = new Map(), signals = new Map();
   const report = {
-    total: seen.size, passed: 0, recovered: 0, pending: 0, regressed: 0, unjudged: 0,
+    total: 0, passed: 0, recovered: 0, pending: 0, regressed: 0, unjudged: 0,
     unknown: 0, readable: 0, groups: [],
   };
   if (input.length) {
     report.start = localTime(input.at(-1).record._id);
     report.end = localTime(input[0].record._id);
   }
-  for (const attempts of grouped.values()) {
-    attempts.reverse();
-    // Ignore unjudged rows for the outcome, but preserve them in the timeline.
-    const last = attempts.findLastIndex(a => a.status !== '?');
+  const timelines = groupAttempts(input).map(attempts => ({ attempts, result: outcome(attempts) }));
+  report.topics = topicEvidence(timelines);
+  for (const t of report.topics) {
+    if (t.pending || t.solved) t.exercise = practice([t.name]);
+  }
+  for (const { attempts, result } of timelines) {
+    const { last, accepted, recovered, regressed } = result;
+    report.total += attempts.length;
+    report.unknown += result.unknown;
+    if (accepted) report.passed++;
+    if (recovered) report.recovered++;
+    if (regressed) report.regressed++;
+    if (result.outcome === 'pending') report.pending++;
+    if (last < 0) report.unjudged++;
+    const g = describe(attempts, result);
+    report.groups.push(g);
+    if (overview) continue;
+
+    g.rows = [];
     const p = attempts[0].problem;
-    const g = { docId: p.docId, pid: p.pid || String(p.docId), title: p.title, rows: [] };
     const used = new Map(), failed = new Set();
-    let passed = false, recovered = false;
     for (const [i, { record: r, status }] of attempts.entries()) {
       const next = attempts[i + 1];
       const code = source(r);
@@ -112,14 +187,11 @@ function analyze(input) {
       const row = {
         id: String(r._id), date: localTime(r._id),
         status, lang: r.lang, score: status !== '?' && Number.isFinite(r.score) ? r.score : '—',
-        tests: r.testTotal > 0 ? `${r.testPassed}/${r.testTotal}` : '—',
+        tests: validTests(r, status) ? `${r.testPassed}/${r.testTotal}` : '—',
         change: change(attempts[i - 1]?.record, r), features: clues.join('、'),
+        feedback: feedback(attempts[i - 1], attempts[i]),
       };
-      if (status === '?') report.unknown++;
-      if (status === 'AC') {
-        passed = true;
-        if (failed.size) recovered = true;
-      } else if (guidance[status]) {
+      if (guidance[status]) {
         let key = status === 'CE' ? compilerKey(r.compilerTexts) : status;
         if (cpp && code && ['WA', 'RE', 'TLE'].includes(status) && next?.status === 'AC'
             && next.record.lang === r.lang && source(next.record)) {
@@ -131,6 +203,8 @@ function analyze(input) {
         }
         const [name, tip, check] = guidance[key];
         row.direction = name;
+        if (i === last && status === 'CE') g.action = (regressed ? '对照上次 AC 的版本。' : '') + tip;
+        if (i === result.priorError && !result.streak && (row.clue || status === 'CE')) g.action = check;
         if (!issues.has(key)) issues.set(key, { name, tip, check, count: 0, problems: 0, pending: 0, example: row.id });
         const item = issues.get(key);
         item.count++;
@@ -139,41 +213,23 @@ function analyze(input) {
         if (i === last) {
           if (!item.pending) item.example = row.id;
           item.pending++;
-          report.pending++;
         }
       }
       g.rows.push(row);
     }
-    if (passed) report.passed++;
-    if (recovered) report.recovered++;
-    if (last < 0) {
-      g.outcome = 'unknown';
-      g.label = '暂无有效结果';
-      report.unjudged++;
-    } else if (attempts[last].status === 'AC') {
-      g.outcome = 'passed';
-      g.label = recovered ? '已改对' : '已通过';
-    } else {
-      g.outcome = 'pending';
-      g.label = passed ? '通过后再出错' : '待复盘';
-      if (passed) report.regressed++;
-    }
-    for (const name of new Set(Array.isArray(p.tag) ? p.tag : [])) count(tags, name, passed);
+    for (const name of new Set(Array.isArray(p.tag) ? p.tag : [])) count(tags, name, accepted > 0);
     for (const [name, ac] of used) count(signals, name, ac);
     g.sequence = g.rows.map(x => x.status).join(' → ');
-    g.preview = g.rows.length > 6 ? '… → ' + g.rows.slice(-6).map(x => x.status).join(' → ') : g.sequence;
-    report.groups.push(g);
   }
   report.solved = report.passed - report.regressed;
-  // Stable order within each category keeps the most recent problem first.
-  const priority = { pending: 0, unknown: 1, passed: 2 };
-  report.groups.sort((a, b) => priority[a.outcome] - priority[b.outcome]);
+  // Ties keep the newest problem first.
+  report.groups.sort(byOutcome);
   report.focus = [...issues.values()].sort((a, b) => b.pending - a.pending || b.problems - a.problems);
   report.tags = [...tags.values()];
   report.signals = [...signals.values()];
   report.summary = `${report.total} 次提交，涉及 ${report.groups.length} 题。${report.passed} 题有通过记录，其中 ${report.recovered} 题先错后通过。${report.pending} 题最近一次有效评测仍有错误。`;
   report.next = report.pending ? '先重现最近仍有错误的题目，核对反例后再提交。'
-    : report.focus.length ? '本页出现过的错误都已有后续通过记录，可换一道同类题验证。'
+    : report.recovered ? '样本中出现过的错误都已有后续通过记录，可换一道同类题验证。'
     : report.passed ? '换一道同类新题，要求先解释边界和复杂度，独立实现后隔周复测。' : '有效证据不足，请核对范围或等待评测完成。';
   return report;
 }
@@ -185,11 +241,17 @@ function toText(r) {
   for (const f of r.focus) lines.push('', `${f.name}：${f.problems} 题 / ${f.count} 次，待复盘 ${f.pending} 题`, `练习：${f.tip}`, `验收：${f.check}`);
   lines.push('', '题目标签（有通过记录的题数 / 涉及题数）');
   for (const t of r.tags) lines.push(`${t.name}：${t.passed}/${t.total}`);
+  lines.push('', '按标签复核（仅依据样本内的先后顺序）');
+  for (const t of r.topics) {
+    const evidence = t.examples.map(e => e.pid + ' ' + e.status).join(t.pending ? '、' : ' → ');
+    lines.push(t.name + '：' + t.label + '，待复盘 ' + t.pending + ' 题。' + t.action, evidence);
+    if (t.exercise) lines.push('复测：' + t.exercise.question, '验收：' + t.exercise.check);
+  }
   lines.push('', 'C/C++ 代码线索（含该线索的通过题数 / 涉及题数）');
   for (const t of r.signals) lines.push(`${t.name}：${t.passed}/${t.total}`);
   lines.push('', '按题复盘（旧 → 新，? 不计成败）');
-  for (const g of r.groups) lines.push(`${g.pid}（${g.label}）：${g.sequence}`);
+  for (const g of r.groups) lines.push(`${g.pid}（${g.label}）：${g.sequence}`, `${g.reason}。${g.action}`);
   return lines.join('\r\n');
 }
 
-module.exports = { analyze, toText, MAX_SOURCE, UTC_OFFSET_MS };
+module.exports = { analyze, toText, localTime, MAX_SOURCE, UTC_OFFSET_MS };
