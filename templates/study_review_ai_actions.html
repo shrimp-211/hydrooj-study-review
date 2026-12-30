@@ -1,0 +1,30 @@
+{% macro brief(aiBrief, aiKey, ai) %}
+  {% if aiBrief %}
+    <div class="sr-ai-block">
+      {% if aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ aiBrief.finding }}</p>{% endif %}
+      {% if aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ aiBrief.advice }}</p>{% endif %}
+      {% if aiKey %}
+        <div class="sr-ai-actions">
+          {% if ai %}
+            <form method="post" action="{{ url('study_review_ai') }}">
+              <input type="hidden" name="key" value="{{ aiKey }}">
+              <input type="hidden" name="op" value="regenerate">
+              <button type="submit" class="sr-ai-btn">重新生成</button>
+            </form>
+          {% endif %}
+          <form method="post" action="{{ url('study_review_ai') }}">
+            <input type="hidden" name="key" value="{{ aiKey }}">
+            <input type="hidden" name="op" value="delete">
+            <button type="submit" class="sr-ai-btn">删除</button>
+          </form>
+        </div>
+      {% endif %}
+    </div>
+  {% elif ai and aiKey %}
+    <form method="post" action="{{ url('study_review_ai') }}" class="sr-ai-view">
+      <input type="hidden" name="key" value="{{ aiKey }}">
+      <input type="hidden" name="op" value="view">
+      <button type="submit" class="sr-ai-btn">查看 AI 诊断</button>
+    </form>
+  {% endif %}
+{% endmacro %}

@@ -1,5 +1,6 @@
 {% extends "layout/basic.html" %}
 {% block content %}
+{% import "study_review_ai_actions.html" as ai_actions with context %}
 {% include "study_review_style.html" %}
 <div class="row"><div class="medium-12 columns">
   <div class="sr-review">
@@ -8,6 +9,7 @@
         <h1>学情复盘</h1>
         <span class="sr-muted">北京时间 · UTC+8</span>
       </div>
+      {% if aiError %}<p class="sr-notice" role="alert">{{ aiError }}</p>{% endif %}
       {% if selfOnly %}<p class="sr-notice">学生视图：仅显示你本人的提交记录，不能查看其他学生，也不提供 AI 错因诊断。</p>{% endif %}
       <form method="get" action="{{ url('study_review') }}">
         <div class="sr-filters">
@@ -94,7 +96,7 @@
         {% if fromOverview %}<p class="sr-muted">仅显示总览固定区间内的本题提交。此处结论按当前页计算。</p>{% endif %}
         <p class="sr-muted">待复盘的题排在前面。展开看提交过程，点击评测结果查看原提交。? 表示评测中、系统错误等未计成败的状态。</p>
         {% if ai %}
-          <p class="sr-muted">在错误提交下展开 AI 错因诊断。页面中的 AI 判断与建议由模型批量生成并缓存，仅供参考；未生成时显示本地规则文案。仅支持可读取且不超过 {{ ai.maxCode }} 个字符单元、{{ ai.maxLines }} 行的源码。</p>
+          <p class="sr-muted">每条诊断内容需点击“查看 AI 诊断”后由模型生成，生成结果永久保存，之后直接显示而不再重复生成；可随时删除或重新生成。在错误提交下还可展开并确认“AI 错因诊断”做完整分析。仅支持可读取且不超过 {{ ai.maxCode }} 个字符单元、{{ ai.maxLines }} 行的源码。</p>
         {% elif report.focus.length and not selfOnly %}
           <p class="sr-muted">当前账号未启用 AI 错因诊断。下方为本地规则分析。</p>
         {% endif %}
@@ -117,9 +119,8 @@
                   {% if row.tests != '—' %}<span>测试点 {{ row.tests }}</span>{% endif %}
                 </div>
                 <p class="sr-muted">{{ row.change }}{% if row.features %} · {{ row.features }}{% endif %}</p>
-                {% if row.aiBrief %}
-                  {% if row.aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ row.aiBrief.finding }}</p>{% endif %}
-                  {% if row.aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ row.aiBrief.advice }}</p>{% endif %}
+                {% if row.aiBrief or (ai and row.aiKey) %}
+                  {{ ai_actions.brief(row.aiBrief, row.aiKey, ai) }}
                   {% if row.feedback %}<p class="sr-muted">{{ row.feedback }}</p>{% endif %}
                   {% if row.clue %}<p class="sr-muted">{{ row.clue }}</p>{% endif %}
                 {% else %}
@@ -158,9 +159,8 @@
       <aside>
         <section class="section sr-panel">
           <h2 id="sr-practice">下一步练什么</h2>
-          {% if report.aiSummary %}
-            {% if report.aiSummary.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ report.aiSummary.finding }}</p>{% endif %}
-            {% if report.aiSummary.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ report.aiSummary.advice }}</p>{% endif %}
+          {% if report.aiSummary or (ai and report.aiKey) %}
+            {{ ai_actions.brief(report.aiSummary, report.aiKey, ai) }}
           {% else %}
             <p class="sr-muted">{{ report.next }}</p>
           {% endif %}
@@ -171,9 +171,8 @@
               {% if item.pending %}<span class="sr-badge sr-pending">{{ item.pending }} 题待复盘</span>{% endif %}
               <span class="sr-seq">{{ item.problems }} 题 · {{ item.count }} 次提交</span>
             </summary>
-            {% if item.aiBrief %}
-              {% if item.aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ item.aiBrief.finding }}</p>{% endif %}
-              {% if item.aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ item.aiBrief.advice }}</p>{% endif %}
+            {% if item.aiBrief or (ai and item.aiKey) %}
+              {{ ai_actions.brief(item.aiBrief, item.aiKey, ai) }}
             {% else %}
               <p><strong>练习</strong>　{{ item.tip }}</p>
               <p><strong>验收</strong>　{{ item.check }}</p>

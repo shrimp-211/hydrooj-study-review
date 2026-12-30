@@ -1,7 +1,5 @@
 'use strict';
 
-const { createHash } = require('node:crypto');
-
 const MAX_CODE = 16000;
 const MAX_LINES = 1200;
 const MAX_REPLY_BYTES = 192 * 1024;
@@ -9,9 +7,7 @@ const BRIEF_SOURCE = 2400;
 const MAX_BRIEF_ITEMS = 12;
 const MAX_BRIEF_BYTES = 64 * 1024;
 const BRIEF_TIMEOUT = 15000;
-const BRIEF_CACHE_ENTRIES = 300;
 const active = new Set();
-const briefCache = new Map();
 
 // Panel settings override the matching environment variables field by field.
 function pick(override, name, env, envName) {
@@ -263,53 +259,16 @@ function parseBriefReply(content, ids, sources) {
   return result;
 }
 
-function cacheTtl(minutes) {
-  const n = Number(minutes);
-  return Number.isFinite(n) && n > 0 ? Math.min(n, 1440) * 60000 : 0;
-}
-
-function cacheGet(key, ttl) {
-  const hit = briefCache.get(key);
-  if (!hit) return null;
-  if (Date.now() - hit.at > ttl) {
-    briefCache.delete(key);
-    return null;
-  }
-  briefCache.delete(key);
-  briefCache.set(key, hit);
-  return hit.value;
-}
-
-function cacheSet(key, value) {
-  briefCache.delete(key);
-  briefCache.set(key, { at: Date.now(), value });
-  while (briefCache.size > BRIEF_CACHE_ENTRIES) briefCache.delete(briefCache.keys().next().value);
-}
-
-function clearBriefCache() {
-  briefCache.clear();
-}
-
-// Cache keys stay small so large evidence payloads are not kept twice.
-function cacheKey(config, entry) {
-  return config.model + '\n' + config.url + '\n' + createHash('sha256').update(JSON.stringify(entry)).digest('hex');
-}
-
-// One batched request for the uncached items. Busy workers and failures return
-// whatever cached results exist so pages fall back to local diagnostic text.
-async function briefs(config, uid, items, { cacheMinutes = 30, send = fetch } = {}) {
-  const ttl = cacheTtl(cacheMinutes);
-  const result = {}, pending = [], entries = new Map();
+// One batched request per call. Busy workers return nothing so callers fall
+// back to the local rule text without blocking or surfacing errors.
+async function briefs(config, uid, items, { send = fetch } = {}) {
+  const result = {}, entries = new Map();
   for (const item of Array.isArray(items) ? items.slice(0, MAX_BRIEF_ITEMS) : []) {
     const entry = briefItem(item);
     if (!entry.id || entries.has(entry.id)) continue;
     entries.set(entry.id, entry);
-    const key = cacheKey(config, entry);
-    const cached = ttl ? cacheGet(key, ttl) : null;
-    if (cached) result[entry.id] = cached;
-    else pending.push({ id: entry.id, key });
   }
-  if (!pending.length || active.size >= 4 || active.has(uid)) return result;
+  if (!entries.size || active.size >= 4 || active.has(uid)) return result;
   active.add(uid);
   try {
     const headers = { 'Content-Type': 'application/json' };
@@ -321,7 +280,7 @@ async function briefs(config, uid, items, { cacheMinutes = 30, send = fetch } = 
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: briefInstructions },
-          { role: 'user', content: JSON.stringify({ items: pending.map(p => entries.get(p.id)) }) },
+          { role: 'user', content: JSON.stringify({ items: [...entries.values()] }) },
         ],
       }),
     });
@@ -329,30 +288,21 @@ async function briefs(config, uid, items, { cacheMinutes = 30, send = fetch } = 
       await response.body?.cancel();
       return result;
     }
-    const sources = pending.map(p => entries.get(p.id).source).filter(Boolean);
+    const sources = [...entries.values()].map(entry => entry.source).filter(Boolean);
     const parsed = parseBriefReply(await readReply(response, MAX_BRIEF_BYTES), entries, sources);
-    for (const { id, key } of pending) {
-      const value = parsed[id];
-      if (!value) continue;
-      result[id] = value;
-      if (ttl) cacheSet(key, value);
-    }
-  } catch { /* keep cached results and let the page use local text */ } finally {
+    for (const id of entries.keys()) if (parsed[id]) result[id] = parsed[id];
+  } catch { /* leave the page with local text */ } finally {
     active.delete(uid);
   }
   return result;
 }
 
-async function diagnose(config, uid, target, reference, statements, send = fetch, { cacheMinutes = 30 } = {}) {
+async function diagnose(config, uid, target, reference, statements, send = fetch) {
   if (active.size >= 4 || active.has(uid)) return { error: '已有诊断正在处理，请稍后再试。' };
   active.add(uid);
   const signal = AbortSignal.timeout(60000);
   try {
     const data = evidence(target, reference, statements);
-    const ttl = cacheTtl(cacheMinutes);
-    const key = ttl ? 'deep:' + cacheKey(config, data) : '';
-    const cached = key ? cacheGet(key, ttl) : null;
-    if (cached) return cached;
     const headers = { 'Content-Type': 'application/json' };
     if (config.key) headers.Authorization = 'Bearer ' + config.key;
     const response = await send(config.url, {
@@ -368,13 +318,11 @@ async function diagnose(config, uid, target, reference, statements, send = fetch
       return { error: '模型服务请求失败（HTTP ' + response.status + '），请核对接口配置或稍后重试。' };
     }
     const answer = parseAnswer(await readReply(response), target, reference, data);
-    const result = {
+    return {
       answer, hasStatement: !!data.problem.statement.text, truncated: data.problem.statement.truncated,
       targetFacts: facts(target), referenceFacts: reference ? facts(reference) : null,
       changes: data.changes, earlier: data.comparison?.when === 'earlier',
     };
-    if (key) cacheSet(key, result);
-    return result;
   } catch {
     return { error: signal.aborted ? '模型请求超时，请稍后再试。' : '无法获取有效诊断，请检查模型连接和返回格式。' };
   } finally {
@@ -383,6 +331,6 @@ async function diagnose(config, uid, target, reference, statements, send = fetch
 }
 
 module.exports = {
-  settings, resolve, eligible, offerComparisons, diagnose, briefs, clearBriefCache, compilerExcerpt,
-  MAX_CODE, MAX_LINES, BRIEF_SOURCE, MAX_BRIEF_ITEMS,
+  settings, resolve, eligible, offerComparisons, diagnose, briefs, compilerExcerpt,
+  MAX_CODE, MAX_LINES, BRIEF_SOURCE,
 };

@@ -20,6 +20,32 @@ const perms = ['VIEW_PROBLEM', 'VIEW_RECORD', 'READ_RECORD_CODE', 'VIEW_CONTEST'
   'VIEW_HIDDEN_HOMEWORK', 'VIEW_HIDDEN_CONTEST', 'VIEW_PROBLEM_HIDDEN'];
 const PRIV = { PRIV_USER_PROFILE: 1, PRIV_EDIT_SYSTEM: 2 };
 const stored = new Map();
+const dbDocs = new Map();
+const mockCollection = {
+  find(query) {
+    return {
+      async toArray() {
+        const ids = query && query._id && query._id.$in;
+        return [...dbDocs.values()].filter(d => !ids || ids.includes(d._id)).map(d => ({ ...d }));
+      },
+    };
+  },
+  async findOne(query) { const doc = dbDocs.get(query?._id); return doc ? { ...doc } : null; },
+  async updateOne(filter, update, options) {
+    const id = filter._id;
+    const existing = dbDocs.get(id);
+    if (!existing && !options?.upsert) return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+    const next = existing ? { ...existing } : {};
+    if (update.$setOnInsert) for (const [k, v] of Object.entries(update.$setOnInsert)) if (!(k in next)) next[k] = v;
+    if (update.$set) for (const [k, v] of Object.entries(update.$set)) next[k] = v;
+    dbDocs.set(id, next);
+    return { acknowledged: true, matchedCount: existing ? 1 : 0, modifiedCount: 1 };
+  },
+  async deleteOne(filter) {
+    const existed = dbDocs.delete(filter._id);
+    return { acknowledged: true, deletedCount: existed ? 1 : 0 };
+  },
+};
 const problems = {
   1: { domainId, docId: 1, pid: 'P1', title: '可见' },
   2: { domainId, docId: 2, pid: 'P2', title: '不可见', hidden: true },
@@ -34,6 +60,7 @@ const hydro = {
     get: key => stored.get(key),
     set: async (key, value) => { stored.set(key, value); return value; },
   },
+  db: { collection: () => mockCollection },
   Handler: class {
     checkPerm(p) { if (!this.user.hasPerm(p)) throw new PermissionError(p); }
     checkPriv(p) { if (!this.user.hasPriv(p)) throw new PermissionError(p); }
@@ -108,7 +135,16 @@ try {
   loader.mock.restore();
 }
 const config = require('../config');
-const { clearBriefCache } = require('../diagnosis');
+
+function plainReport(report) {
+  const clone = JSON.parse(JSON.stringify(report));
+  delete clone.aiKey;
+  delete clone.aiSummary;
+  for (const g of clone.groups) { delete g.aiKey; delete g.aiBrief; for (const r of g.rows) { delete r.aiKey; delete r.aiBrief; } }
+  for (const f of clone.focus) { delete f.aiKey; delete f.aiBrief; }
+  for (const t of clone.topics) { delete t.aiKey; delete t.aiBrief; }
+  return clone;
+}
 
 function record(n, extra = {}) {
   return {
@@ -145,7 +181,7 @@ beforeEach(() => {
   records = [];
   groups = [];
   stored.clear();
-  clearBriefCache();
+  dbDocs.clear();
   permissions = new Set(perms.slice(0, 5));
   privs = new Set([PRIV.PRIV_USER_PROFILE]);
   task = { rule: 'acm', done: true, docId: new ObjectId(tid), title: '比赛' };
@@ -240,7 +276,7 @@ test('same-second pagination round trips and exported pages resist new submissio
   const last = (await request(middle.older)).body;
   assert.deepEqual([first, middle, last].map(p => p.report.total), [25, 25, 5]);
   assert.equal(last.older, undefined);
-  assert.deepEqual((await request(last.newer)).body.report, middle.report);
+  assert.deepEqual(plainReport((await request(last.newer)).body.report), plainReport(middle.report));
   assert.equal(middle.download.pid, 'P1');
   const ids = [first, middle, last].flatMap(p => p.report.groups[0].rows.map(r => r.id));
   assert.equal(new Set(ids).size, 55);
@@ -344,7 +380,7 @@ test('drill-down respects original scope, paginates and returns to a fixed filte
   const last = (await request(first.older)).body;
   assert.equal(last.report.total, 6);
   assert.equal(last.report.regressed, 1);
-  assert.deepEqual((await request(last.newer)).body.report, first.report);
+  assert.deepEqual(plainReport((await request(last.newer)).body.report), plainReport(first.report));
   assert.equal(last.summaryLink.state, 'regressed');
   assert.equal(last.summaryLink.from, '2026-01-02');
   assert.equal((await request(last.summaryLink)).body.overview.rows[0].total, 31);
@@ -430,7 +466,6 @@ function configureModel(t) {
 
 test('AI uses teacher consent and same-origin POST, never GET, exports or unauthorized lookups', async t => {
   const spy = configureModel(t);
-  stored.set(config.KEY, { autoAi: false });
   records = [record(1, { status: 2 }), record(2)];
   const { body } = await request();
   assert.equal(body.ai.host, 'inference.invalid');
@@ -500,11 +535,9 @@ test('control panel registers a dedicated page protected by system privilege', a
   await page.get();
   assert.equal(page.response.template, 'study_review_config.html');
   assert.deepEqual(page.response.body.form, {
-    domain: '', students: false, nav: true, allowExport: true,
-    autoAi: true, autoLimit: 6, cacheMinutes: 30, autoCompare: true,
+    domain: '', students: false, nav: true, allowExport: true, autoCompare: true,
     aiUrl: '', aiModel: '', aiUids: '', keySet: false,
   });
-  assert.equal(page.response.body.maxAutoLimit, 12);
   assert.deepEqual(page.response.body.errors, []);
   assert.equal(page.response.body.saved, false);
   assert.equal(page.response.body.status.nav, true);
@@ -527,8 +560,7 @@ test('control panel saves sanitized settings, validates input and never echoes t
   await h.post();
   assert.equal(h.response.redirect, '/manage_study_review?saved=1');
   assert.deepEqual(stored.get(config.KEY), {
-    domain: 'class-two', students: true, nav: true, allowExport: true,
-    autoAi: false, autoLimit: 6, cacheMinutes: 30, autoCompare: false,
+    domain: 'class-two', students: true, nav: true, allowExport: true, autoCompare: false,
     ai: { url: 'https://api.openai.com/v1', model: 'gpt-x', key: secret, uids: '12, 34' },
   });
   const page = configHandler();
@@ -698,7 +730,21 @@ function briefReply(body) {
   }) } }] }));
 }
 
-test('detail pages attach one batched, cached AI brief per pending item and can disable it', async t => {
+function aiItemHandler(body, query, who = {}) {
+  const headers = {};
+  const referer = 'https://oj.test/study-review?' + query;
+  return Object.assign(new handlers.study_review_ai(), {
+    domain: { _id: domainId }, args: { domainId },
+    request: { host: 'oj.test', headers: { origin: 'https://oj.test', referer }, body },
+    response: { headers, addHeader(k, v) { headers[k] = v; } },
+    limitRate: async (...args) => { assert.deepEqual(args, ['study_review_ai', 60, 5, '{{user}}']); },
+    user: { _id: 99, uname: 'teacher', hasPerm: p => permissions.has(p), hasPriv: p => privs.has(p), own: () => false, ...who },
+  });
+}
+
+const AI_ENV = ['HYDRO_STUDY_REVIEW_AI_URL', 'HYDRO_STUDY_REVIEW_AI_MODEL', 'HYDRO_STUDY_REVIEW_AI_KEY', 'HYDRO_STUDY_REVIEW_AI_UIDS'];
+
+test('detail AI items are generated only after clicking view, kept permanently, and can be regenerated or deleted', async t => {
   withModelEnv(t);
   const spy = t.mock.method(global, 'fetch', async (url, req) => briefReply(req.body));
   records = [
@@ -706,114 +752,201 @@ test('detail pages attach one batched, cached AI brief per pending item and can 
     record(2, { pid: 3, status: 2, code: 'int main(){ return 1; }' }),
     record(3, { pid: 3, status: 1, code: 'int main(){ return 2; }' }),
   ];
-  const first = (await request({ pid: 'P3' })).body;
-  assert.equal(spy.mock.callCount(), 1);
-  const raw = spy.mock.calls[0].arguments[1].body;
-  const payload = JSON.parse(JSON.parse(raw).messages[1].content);
-  assert.ok(payload.items.length <= 6);
-  assert.equal(payload.items[0].id, 'summary');
-  assert.equal(payload.items.filter(i => i.kind === 'submission').length, 2);
-  assert.ok(payload.items.some(i => i.kind === 'focus'));
-  assert.ok(payload.items.some(i => i.kind === 'topic'));
-  assert.doesNotMatch(raw, /student-name|91234|test-class|pupil@example|fixture-key/);
-  const report = first.report;
-  const group = report.groups[0];
-  assert.equal(report.aiSummary.finding, '判断 summary');
-  assert.equal(group.rows.length, 3);
-  assert.equal(group.aiBrief.finding, '判断 r' + group.rows[1].id);
-  assert.equal(group.rows[1].aiBrief.advice, '建议 r' + group.rows[1].id);
-  assert.equal(group.rows[2].aiBrief, undefined);
-  assert.equal(report.focus[0].aiBrief.finding, '判断 f0');
-  assert.equal(report.topics[0].aiBrief.advice, '建议 t0');
-  assert.equal(first.autoCompare, true);
+  const before = (await request({ pid: 'P3' })).body;
+  assert.equal(spy.mock.callCount(), 0);
+  const group = before.report.groups[0];
+  assert.equal(before.report.aiSummary, null);
+  assert.ok(before.report.aiKey.startsWith('s:'));
+  assert.equal(group.rows[1].aiBrief, null);
+  assert.equal(group.rows[1].aiKey, 'r:' + group.rows[1].id);
+  assert.equal(group.rows[2].aiKey, undefined);
+  assert.ok(group.rows[1].direction);
+  assert.ok(before.report.focus[0].aiKey.startsWith('f:'));
+  assert.ok(before.report.topics[0].aiKey.startsWith('t:'));
 
-  // Cached content does not call the model again.
-  await request({ pid: 'P3' });
+  const query = 'student=student-name&pid=P3';
+  const key = group.rows[1].aiKey;
+  const h = aiItemHandler({ key, op: 'view' }, query);
+  await h.post();
   assert.equal(spy.mock.callCount(), 1);
-  // Disabling automatic briefs keeps local rule text.
-  stored.set(config.KEY, { autoAi: false });
+  assert.equal(h.response.redirect, 'https://oj.test/study-review?' + query);
+  const doc = dbDocs.get(key);
+  assert.equal(doc.domainId, domainId);
+  assert.equal(doc.kind, 'submission');
+  assert.deepEqual(doc.content, { finding: '判断 item', advice: '建议 item' });
+  assert.equal(doc.model, 'example-model');
+  const raw = spy.mock.calls[0].arguments[1].body;
+  assert.doesNotMatch(raw, /student-name|91234|test-class|pupil@example|fixture-key/);
+  const sent = JSON.parse(JSON.parse(raw).messages[1].content).items[0];
+  assert.equal(sent.source, 'int main(){ return 1; }');
+  assert.equal(sent.verdict, 'WA');
+
+  const after = (await request({ pid: 'P3' })).body;
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(after.report.groups[0].rows[1].aiBrief.finding, '判断 item');
+  assert.equal(after.report.groups[0].aiBrief.advice, '建议 item');
+  // Viewing again uses the stored result instead of calling the model.
+  const view = aiItemHandler({ key, op: 'view' }, query);
+  await view.post();
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(view.response.redirect, 'https://oj.test/study-review?' + query);
+  // Regenerate always calls the model and keeps the item.
+  const regen = aiItemHandler({ key, op: 'regenerate' }, query);
+  await regen.post();
+  assert.equal(spy.mock.callCount(), 2);
+  assert.ok(dbDocs.has(key));
+  // Delete removes the stored item; the page falls back to local text.
+  const del = aiItemHandler({ key, op: 'delete' }, query);
+  await del.post();
+  assert.equal(spy.mock.callCount(), 2);
+  assert.equal(dbDocs.has(key), false);
   const local = (await request({ pid: 'P3' })).body;
-  assert.equal(spy.mock.callCount(), 1);
-  assert.equal(local.report.aiSummary, undefined);
-  assert.equal(local.report.groups[0].rows[1].aiBrief, undefined);
+  assert.equal(local.report.groups[0].rows[1].aiBrief, null);
   assert.ok(local.report.groups[0].rows[1].direction);
-  // autoCompare off is reflected for the template.
-  stored.set(config.KEY, { autoCompare: false });
-  assert.equal((await request({ pid: 'P3' })).body.autoCompare, false);
+
+  // Group, focus, topic and summary items can be generated too.
+  for (const itemKey of [group.aiKey, before.report.focus[0].aiKey, before.report.topics[0].aiKey, before.report.aiKey]) {
+    const req = aiItemHandler({ key: itemKey, op: 'view' }, query);
+    await req.post();
+    assert.ok(dbDocs.has(itemKey));
+  }
+  const full = (await request({ pid: 'P3' })).body;
+  assert.equal(spy.mock.callCount(), 6);
+  assert.equal(full.report.groups[0].aiBrief.finding, '判断 item');
+  assert.equal(full.report.focus[0].aiBrief.finding, '判断 item');
+  assert.equal(full.report.topics[0].aiBrief.finding, '判断 item');
+  assert.equal(full.report.aiSummary.finding, '判断 item');
+
+  // Stored items stay readable and deletable after AI configuration is removed.
+  for (const name of AI_ENV) delete process.env[name];
+  const readOnly = (await request({ pid: 'P3' })).body;
+  assert.equal(readOnly.report.aiSummary.finding, '判断 item');
+  const off = aiItemHandler({ key: before.report.aiKey, op: 'delete' }, query);
+  await off.post();
+  assert.equal(dbDocs.has(before.report.aiKey), false);
 });
 
-test('overview pending problems get AI briefs, and students never trigger AI', async t => {
+test('overview shares stored AI items with detail, and students never trigger AI', async t => {
   withModelEnv(t);
-  const send = t.mock.method(global, 'fetch', async (url, req) => briefReply(req.body));
-  records = [record(1, { status: 2, code: 'int bad;' }), record(2, { status: 2, code: 'int worse;' })];
-  const o = (await request({ view: 'overview' })).body;
-  assert.equal(send.mock.callCount(), 1);
-  const payload = JSON.parse(JSON.parse(send.mock.calls[0].arguments[1].body).messages[1].content);
-  assert.equal(payload.items[0].id, 'summary');
-  assert.equal(payload.items[1].kind, 'submission');
-  assert.equal(payload.items[1].source, 'int worse;');
-  assert.equal(o.overview.summary.aiSummary.finding, '判断 summary');
-  assert.equal(o.overview.rows[0].outcome, 'pending');
-  assert.equal(o.overview.rows[0].aiBrief.finding, '判断 r' + String(records[1]._id));
-  assert.equal(o.autoCompare, true);
+  const spy = t.mock.method(global, 'fetch', async (url, req) => briefReply(req.body));
+  records = [record(1, { status: 2, code: 'int broken;' })];
+  const detail = (await request()).body;
+  assert.equal(spy.mock.callCount(), 0);
+  const key = 'r:' + detail.report.groups[0].rows[0].id;
+  assert.equal(detail.report.groups[0].rows[0].aiKey, key);
+  const gen = aiItemHandler({ key, op: 'view' }, 'student=student-name');
+  await gen.post();
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(dbDocs.get(key).kind, 'submission');
 
-  // Students never call the model even when they may open the page.
+  const overview = (await request({ view: 'overview' })).body;
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(overview.overview.rows[0].aiBrief.finding, '判断 item');
+  assert.equal(overview.overview.rows[0].aiKey, key);
+  const again = aiItemHandler({ key, op: 'view' }, 'student=student-name&view=overview');
+  await again.post();
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(again.response.redirect, 'https://oj.test/study-review?student=student-name&view=overview');
+
+  // Overview referers can generate their own page summary and regenerate submissions.
+  const overviewQuery = 'student=student-name&view=overview';
+  const summaryKey = overview.overview.summary.aiKey;
+  const sum = aiItemHandler({ key: summaryKey, op: 'view' }, overviewQuery);
+  await sum.post();
+  assert.equal(spy.mock.callCount(), 2);
+  assert.equal(dbDocs.get(summaryKey).kind, 'summary');
+  assert.equal((await request({ view: 'overview' })).body.overview.summary.aiSummary.finding, '判断 item');
+  const regen = aiItemHandler({ key, op: 'regenerate' }, overviewQuery);
+  await regen.post();
+  assert.equal(spy.mock.callCount(), 3);
+  assert.ok(dbDocs.has(key));
+  const overviewRaw = spy.mock.calls[2].arguments[1].body;
+  assert.match(overviewRaw, /int broken;/);
+  assert.doesNotMatch(overviewRaw, /student-name|91234|test-class/);
+
+  // Students never see stored AI content and cannot invoke the AI endpoint.
   stored.set(config.KEY, { students: true });
   permissions = new Set(['VIEW_PROBLEM', 'VIEW_CONTEST', 'VIEW_HOMEWORK']);
-  const before = send.mock.callCount();
   const pupil = { _id: 91234, uname: 'pupil' };
   const own = (await request({ view: 'overview', student: '' }, pupil)).body;
-  assert.equal(send.mock.callCount(), before);
+  assert.equal(own.overview.rows[0].aiBrief, undefined);
+  assert.equal(own.overview.rows[0].aiKey, undefined);
   assert.equal(own.overview.summary.aiSummary, undefined);
-  assert.equal(own.ai, undefined);
+  const denied = aiItemHandler({ key, op: 'delete' }, 'student=student-name&view=overview');
+  await assert.rejects(denied.post(), PermissionError);
+  assert.ok(dbDocs.has(key));
+  assert.equal(spy.mock.callCount(), 3);
 });
 
-test('automatic brief failures degrade to local text and config validates usage limits', async t => {
+test('deep diagnosis results are stored per target and comparison, reusable until deleted or regenerated', async t => {
+  withModelEnv(t);
+  const spy = t.mock.method(global, 'fetch', async () => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify({ summary: '原因', issues: [] }) } }],
+  })));
+  records = [record(1, { status: 2 }), record(2)];
+  const first = aiRequest();
+  await first.post();
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(first.response.template, 'study_review_diagnosis.html');
+  assert.equal(first.response.body.answer.summary, '原因');
+  const deepKey = 'd:' + String(records[0]._id) + ':-';
+  assert.equal(dbDocs.get(deepKey).content.answer.summary, '原因');
+  assert.equal(dbDocs.get(deepKey).kind, 'deep');
+
+  const second = aiRequest();
+  await second.post();
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(second.response.body.answer.summary, '原因');
+
+  const regen = aiRequest({ aiAction: 'regenerate' });
+  await regen.post();
+  assert.equal(spy.mock.callCount(), 2);
+  assert.ok(dbDocs.has(deepKey));
+
+  const del = aiRequest({ aiAction: 'delete' });
+  await del.post();
+  assert.equal(spy.mock.callCount(), 2);
+  assert.equal(dbDocs.has(deepKey), false);
+  assert.match(del.response.redirect, /study_review\?student=91234/);
+
+  // Delete still works after AI configuration is removed.
+  await aiRequest().post();
+  assert.equal(spy.mock.callCount(), 3);
+  assert.ok(dbDocs.has(deepKey));
+  for (const name of AI_ENV) delete process.env[name];
+  const cleanup = aiRequest({ aiAction: 'delete' });
+  await cleanup.post();
+  assert.equal(dbDocs.has(deepKey), false);
+  assert.match(cleanup.response.redirect, /study_review\?student=91234/);
+});
+
+test('AI item actions reject bad keys and show friendly errors on failure or missing configuration', async t => {
   withModelEnv(t);
   const spy = t.mock.method(global, 'fetch', async () => new Response('unavailable', { status: 503 }));
   records = [record(1, { status: 2, code: 'int x;' })];
-  const body = (await request()).body;
+  const query = 'student=student-name';
+  const page = (await request()).body;
+  const key = page.report.groups[0].rows[0].aiKey;
+  await assert.rejects(aiItemHandler({ key: 'd:abc:-', op: 'view' }, query).post(), ValidationError);
+  await assert.rejects(aiItemHandler({ key: 'x', op: 'view' }, query).post(), ValidationError);
+  const fail = aiItemHandler({ key, op: 'view' }, query);
+  await fail.post();
   assert.equal(spy.mock.callCount(), 1);
-  assert.equal(body.report.aiSummary, undefined);
-  assert.equal(body.report.groups[0].rows[0].aiBrief, undefined);
-  assert.ok(body.report.groups[0].rows[0].direction);
-
-  privs.add(PRIV.PRIV_EDIT_SYSTEM);
-  const bad = configHandler({}, { autoLimit: '13', cacheMinutes: '-1', nav: 'on', allowExport: 'on' });
-  await bad.post();
-  assert.equal(bad.response.body.errors.length, 2);
-  assert.equal(stored.get(config.KEY), undefined);
-  const good = configHandler({}, { autoAi: 'on', autoLimit: '3', cacheMinutes: '0', autoCompare: 'on', nav: 'on', allowExport: 'on' });
-  await good.post();
-  assert.equal(stored.get(config.KEY).autoLimit, 3);
-  assert.equal(stored.get(config.KEY).cacheMinutes, 0);
-  assert.equal(stored.get(config.KEY).autoAi, true);
-  assert.equal(stored.get(config.KEY).autoCompare, true);
-});
-
-test('overview and detail share cached AI briefs and manual deep diagnosis is cached', async t => {
-  withModelEnv(t);
-  const spy = t.mock.method(global, 'fetch', async (url, req) => {
-    const data = JSON.parse(JSON.parse(req.body).messages[1].content);
-    if (data.items) return briefReply(req.body);
-    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ summary: '原因', issues: [] }) } }] }));
-  });
-  records = [record(1, { status: 2, code: 'int broken;' })];
-  const detail = (await request()).body;
-  const rowId = detail.report.groups[0].rows[0].id;
+  assert.equal(fail.response.redirect, '/study-review?student=student-name&ai_error=fail');
+  assert.equal(dbDocs.has(key), false);
+  const missing = aiItemHandler({ key: 'r:' + 'f'.repeat(24), op: 'view' }, query);
+  await missing.post();
   assert.equal(spy.mock.callCount(), 1);
-  assert.equal(detail.report.groups[0].rows[0].aiBrief.finding, '判断 r' + rowId);
-  const overview = (await request({ view: 'overview' })).body;
-  assert.equal(overview.overview.rows[0].aiBrief.finding, '判断 r' + rowId);
-  assert.equal(overview.overview.summary.aiSummary.finding, '判断 summary');
+  assert.equal(missing.response.redirect, '/study-review?student=student-name&ai_error=missing');
+  for (const name of AI_ENV) delete process.env[name];
+  const noai = aiItemHandler({ key, op: 'view' }, query);
+  await noai.post();
   assert.equal(spy.mock.callCount(), 1);
-
-  const first = aiRequest();
-  await first.post();
-  assert.equal(spy.mock.callCount(), 2);
-  assert.equal(first.response.body.answer.summary, '原因');
-  const second = aiRequest();
-  await second.post();
-  assert.equal(spy.mock.callCount(), 2);
-  assert.equal(second.response.body.answer.summary, '原因');
+  assert.equal(noai.response.redirect, '/study-review?student=student-name&ai_error=noai');
+  assert.match((await request({ ai_error: 'fail' })).body.aiError, /生成失败/);
+  assert.match((await request({ ai_error: 'noai' })).body.aiError, /未配置/);
+  assert.equal((await request({ ai_error: 'unknown' })).body.aiError, '');
+  const clean = aiItemHandler({ key, op: 'delete' }, 'student=student-name&ai_error=fail');
+  await clean.post();
+  assert.equal(clean.response.redirect, '/study-review?student=student-name');
 });

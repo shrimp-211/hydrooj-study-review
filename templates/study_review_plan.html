@@ -1,3 +1,4 @@
+{% import "study_review_ai_actions.html" as ai_actions with context %}
 <div class="sr-plan">
   <strong>{{ g.reason }}</strong>
   {% if g.baseline %}
@@ -9,9 +10,8 @@
   {% elif g.example %}
     <a class="sr-link" href="{{ url('record_detail', rid=g.example) }}">查看 {{ g.latest }}</a>
   {% endif %}
-  {% if g.aiBrief %}
-    {% if g.aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ g.aiBrief.finding }}</p>{% endif %}
-    {% if g.aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ g.aiBrief.advice }}</p>{% endif %}
+  {% if g.aiBrief or (ai and g.aiKey) %}
+    {{ ai_actions.brief(g.aiBrief, g.aiKey, ai) }}
   {% else %}
     <p>{{ g.action }}</p>
   {% endif %}

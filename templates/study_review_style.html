@@ -99,6 +99,12 @@
   .sr-review .sr-status strong { font-weight: 600; }
   .sr-ai-tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 5px; border-radius: 3px; background: var(--sr-surface); color: var(--sr-link); border: 1px solid var(--sr-line); margin-right: 4px; vertical-align: 1px; white-space: nowrap; }
   .sr-review .sr-ai-text { margin: 4px 0; }
+  .sr-review .sr-ai-block { margin: 4px 0; }
+  .sr-review .sr-ai-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+  .sr-review .sr-ai-actions form, .sr-review .sr-ai-view { display: inline-block; margin: 0; }
+  .sr-review .sr-ai-btn { display: inline-block; font: inherit; font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 4px; border: 1px solid var(--sr-line); background: var(--sr-surface); color: var(--sr-link); cursor: pointer; margin: 0; line-height: 1.6; }
+  .sr-review .sr-ai-btn:hover { text-decoration: underline; }
+  .sr-review .sr-ai-btn:focus-visible { outline: 2px solid var(--sr-link); outline-offset: 2px; }
   @media (max-width: 1050px) {
     .sr-filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
   }

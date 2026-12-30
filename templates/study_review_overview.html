@@ -1,4 +1,5 @@
 {% set stats = overview.summary %}
+{% import "study_review_ai_actions.html" as ai_actions with context %}
 <section class="section sr-panel">
   <div class="sr-heading">
     <h2>{{ uname }} <span class="sr-muted">UID {{ uid }} · {{ scope }} · 跨页总览</span></h2>
@@ -20,9 +21,8 @@
       <div class="sr-pending"><span>待复盘</span><strong>{{ stats.pending }}</strong></div>
     </div>
     <p>{{ stats.recovered }} 题曾从错误改到通过，{{ stats.regressed }} 题通过后再次出错且仍未改对。{{ stats.unjudged }} 题暂无有效结果。</p>
-    {% if stats.aiSummary %}
-      {% if stats.aiSummary.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ stats.aiSummary.finding }}</p>{% endif %}
-      {% if stats.aiSummary.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ stats.aiSummary.advice }}</p>{% endif %}
+    {% if stats.aiSummary or (ai and stats.aiKey) %}
+      {{ ai_actions.brief(stats.aiSummary, stats.aiKey, ai) }}
     {% endif %}
     <p class="sr-muted">{{ stats.start }} 至 {{ stats.end }} · 同题跨页合并。{{ stats.unknown }} 条评测中或异常记录标为 ?，不计入连续错误次数。</p>
     <nav class="sr-actions sr-jump" aria-label="总览内容">

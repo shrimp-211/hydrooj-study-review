@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  settings, resolve, diagnose, briefs, clearBriefCache, offerComparisons, eligible, MAX_CODE, MAX_LINES, BRIEF_SOURCE,
+  settings, resolve, diagnose, briefs, offerComparisons, eligible, MAX_CODE, MAX_LINES, BRIEF_SOURCE,
 } = require('../diagnosis');
 const { analyze } = require('../review');
 
@@ -164,8 +164,7 @@ test('pair comparison exposes bounded factual line ranges, including insertion a
   assert.equal(equal.earlier, false);
 });
 
-test('batched briefs truncate evidence, filter echoed code and cache by content', async () => {
-  clearBriefCache();
+test('batched briefs truncate evidence, filter echoed code and drop failed calls', async () => {
   const calls = [];
   const send = async (url, req) => {
     assert.equal(url, config.url);
@@ -203,39 +202,10 @@ test('batched briefs truncate evidence, filter echoed code and cache by content'
   assert.deepEqual(first.r2, { finding: '判断 r2', advice: '建议 r2' });
   assert.deepEqual(first.summary, { finding: '判断 summary', advice: '建议 summary' });
 
-  // Repeated content is served from cache; only new items are sent.
-  const again = await briefs(config, 41, items, { send });
-  assert.equal(calls.length, 1);
-  assert.deepEqual(again.r2, first.r2);
-  const extra = await briefs(config, 41, [...items, { id: 't0', kind: 'topic', name: '排序', pending: 1 }], { send });
+  // No in-memory cache: every call asks the model; failures and empty input return quietly.
+  await briefs(config, 41, items, { send });
   assert.equal(calls.length, 2);
-  assert.equal(JSON.parse(calls[1].messages[1].content).items.length, 1);
-  assert.equal(extra.t0.finding, '判断 t0');
-
-  // Cache can be disabled; failures and empty input fall back quietly.
-  await briefs(config, 41, items, { cacheMinutes: 0, send });
-  assert.equal(calls.length, 3);
   const failing = await briefs(config, 42, [{ id: 'x', kind: 'topic', name: '新' }], { send: async () => new Response('bad', { status: 500 }) });
   assert.deepEqual(failing, {});
   assert.deepEqual(await briefs(config, 43, 'not-an-array', { send }), {});
-  clearBriefCache();
-});
-
-test('deep diagnosis reuses cached results for identical evidence and can be disabled', async () => {
-  clearBriefCache();
-  const calls = [];
-  const send = async (url, req) => {
-    calls.push(req.body);
-    return reply();
-  };
-  const first = await diagnose(config, 46, target, ac, statements, send);
-  assert.equal(calls.length, 1);
-  const second = await diagnose(config, 46, target, ac, statements, send);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(second, first);
-  await diagnose(config, 46, target, null, statements, send);
-  assert.equal(calls.length, 2);
-  await diagnose(config, 47, target, ac, statements, send, { cacheMinutes: 0 });
-  assert.equal(calls.length, 3);
-  clearBriefCache();
 });

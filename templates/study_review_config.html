@@ -39,20 +39,8 @@
       </label>
       <p class="sr-muted">关闭后页面不显示导出链接，导出地址也会被拒绝。</p>
 
-      <h2>AI 使用方式与频率</h2>
-      <p class="sr-muted">控制页面自动诊断的触发范围、频率与成本。自动诊断会把本页最多若干条可读取记录的精简证据一次性发送给模型，并按内容缓存；模型不可用、超出上限或并发受限时页面自动回退本地规则文案，不显示错误。手动“AI 错因诊断”不受此开关影响。</p>
-      <label class="sr-check">
-        <input type="checkbox" name="autoAi"{% if form.autoAi %} checked{% endif %}>
-        页面自动生成 AI 诊断文案（批量请求并缓存）
-      </label>
-      <label>每次页面自动诊断的条目上限（1–{{ maxAutoLimit }}）
-        <input class="textbox" type="number" name="autoLimit" min="1" max="{{ maxAutoLimit }}" value="{{ form.autoLimit }}">
-      </label>
-      <p class="sr-muted">包含一条整体建议和若干条待复盘提交、练习建议或知识点条目；超出上限的条目保留本地规则文案。调小可减少 token 消耗。</p>
-      <label>AI 结果缓存时长（分钟，0–1440）
-        <input class="textbox" type="number" name="cacheMinutes" min="0" max="1440" value="{{ form.cacheMinutes }}">
-      </label>
-      <p class="sr-muted">缓存按模型、地址和条目内容保存在 Web 进程内存中，相同内容再次打开不重复计费；设为 0 关闭缓存。</p>
+      <h2>AI 诊断内容</h2>
+      <p class="sr-muted">页面上的每条 AI 判断与建议不会自动生成：教师点击“查看 AI 诊断”后才调用模型生成一次，结果永久保存在数据库（集合 <code>study_review_ai</code>）中，之后直接显示而不再重新生成；可对任意条目选择“重新生成”或“删除”。完整“AI 错因诊断”结果同样按提交和对照版本永久保存并支持删除或重新生成。</p>
       <label class="sr-check">
         <input type="checkbox" name="autoCompare"{% if form.autoCompare %} checked{% endif %}>
         AI 错因诊断默认勾选推荐对照版本
@@ -76,7 +64,7 @@
         <input type="checkbox" name="clearKey"> 清除已保存的 API Key
       </label>
       {% endif %}
-      <p class="sr-muted">API Key 只保存在服务端系统配置中，不会回显到页面。仅回环地址允许使用 HTTP。</p>
+      <p class="sr-muted">API Key 只保存在服务端系统配置中，不会回显到页面。仅回环地址允许使用 HTTP。模型调用只在教师点击“查看 AI 诊断”“重新生成”或“确认发送并诊断”时发生。</p>
       <label>教师 UID 白名单
         <input class="textbox" name="aiUids" maxlength="500" value="{{ form.aiUids }}" placeholder="留空表示不限制，多个 UID 用英文逗号分隔" autocomplete="off">
       </label>
@@ -91,13 +79,6 @@
       <li><strong>学生访问</strong><span>{{ '已允许（仅本人记录）' if status.students else '已关闭' }}</span></li>
       <li><strong>导航按钮</strong><span>{{ '显示' if status.nav else '已隐藏' }}</span></li>
       <li><strong>导出</strong><span>{{ '允许' if status.allowExport else '已禁用' }}</span></li>
-      <li><strong>自动诊断</strong>
-        {% if status.autoAi %}
-          <span>开启 · 每次最多 {{ status.autoLimit }} 条 · 缓存 {{ status.cacheMinutes }} 分钟</span>
-        {% else %}
-          <span>关闭（仅保留手动 AI 错因诊断与本地规则文案）</span>
-        {% endif %}
-      </li>
       <li><strong>AI 诊断</strong>
         {% if info.ai %}
           <span>已配置 · {{ info.ai.host }} · {{ info.ai.model }} · 可用 UID：{{ info.ai.whitelist }}</span>

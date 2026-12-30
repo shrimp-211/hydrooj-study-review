@@ -4,11 +4,13 @@ const {
   Handler, PERM, PRIV, STATUS, ObjectId, PermissionError, UserNotFoundError, ValidationError,
   UserModel, ProblemModel, RecordModel, ContestModel, SystemModel,
 } = require('hydrooj');
+const { createHash } = require('node:crypto');
 const { analyze, toText } = require('./review');
 const { parseQuery, parseDiagnosis, metadata, projection } = require('./query');
 const { OVERVIEW_LIMIT, range, overviewPage, toCsv } = require('./overview');
 const ai = require('./diagnosis');
 const config = require('./config');
+const store = require('./store');
 
 // Addons load site-wide. Keep both navigation and direct requests scoped to this domain.
 const problemFields = ['docId', 'domainId', 'title', 'pid', 'tag', 'hidden', 'owner', 'maintainer'];
@@ -19,6 +21,12 @@ const verdicts = new Map([
   [STATUS.STATUS_TIME_LIMIT_EXCEEDED, 'TLE'], [STATUS.STATUS_MEMORY_LIMIT_EXCEEDED, 'MLE'],
   [STATUS.STATUS_OUTPUT_LIMIT_EXCEEDED, 'OLE'], [STATUS.STATUS_FORMAT_ERROR, 'PE'],
 ]);
+const AI_ERRORS = {
+  noai: '未配置 AI 服务，无法生成 AI 诊断。',
+  fail: 'AI 生成失败或返回格式无效，请稍后重试。',
+  missing: '该条目的源码不可用或已变化，无法生成 AI 诊断。',
+};
+const STORE_KINDS = { r: 'submission', s: 'summary', f: 'focus', t: 'topic' };
 
 function storedConfig() {
   return config.normalize(SystemModel.get(config.KEY));
@@ -72,10 +80,10 @@ function testSummary(record, status) {
     ? { passed: record.testPassed, total: record.testTotal } : undefined;
 }
 
-function submissionItem(id, entry, extra = {}) {
+function submissionItem(entry, extra = {}) {
   const { record, status, problem } = entry;
   return {
-    id: 'r' + id, kind: 'submission',
+    id: 'item', kind: 'submission',
     title: problem?.title, tags: Array.isArray(problem?.tag) ? problem.tag : [],
     verdict: status,
     score: status !== '?' && status !== 'CE' && Number.isFinite(record.score) ? record.score : undefined,
@@ -90,18 +98,18 @@ function summaryItem(report) {
   const pending = report.groups.filter(g => g.outcome === 'pending').slice(0, 5)
     .map(g => (g.pid + ' ' + g.preview).slice(0, 100));
   return {
-    id: 'summary', kind: 'summary', pending: report.pending, count: report.groups.length,
+    id: 'item', kind: 'summary', pending: report.pending, count: report.groups.length,
     context: pending.length ? '待复盘：' + pending.join('；') : report.next,
   };
 }
 
-function focusItem(id, f) {
-  return { id, kind: 'focus', name: f.name, pending: f.pending, problems: f.problems, count: f.count };
+function focusItem(f) {
+  return { id: 'item', kind: 'focus', name: f.name, pending: f.pending, problems: f.problems, count: f.count };
 }
 
-function topicItem(id, t) {
+function topicItem(t) {
   return {
-    id, kind: 'topic', name: t.name, status: t.label,
+    id: 'item', kind: 'topic', name: t.name, status: t.label,
     pending: t.pending, total: t.total, solved: t.solved,
     examples: t.examples.slice(0, 3).map(e => e.pid + ' ' + e.status).join('、'),
   };
@@ -111,85 +119,89 @@ function usableSource(record) {
   return typeof record.code === 'string' && !!record.code.trim();
 }
 
-// Automatic AI diagnostic text is batched into one request per page render and
-// cached by model and content. Any failure leaves the local rule text in place.
-async function attachDetailBriefs(handler, c, settings, entries, report) {
-  if (!c.autoAi || !settings || !report.groups.length) return;
-  const limit = c.autoLimit;
-  const byId = new Map(entries.map(e => [String(e.record._id), e]));
-  const items = [summaryItem(report)];
-  const rowRefs = new Map(), focusRefs = [], topicRefs = [];
-  const addSubmission = (g, row) => {
-    if (items.length >= limit || rowRefs.has('r' + row.id)) return;
-    const entry = byId.get(row.id);
-    if (!entry || !usableSource(entry.record)) return;
-    items.push(submissionItem(row.id, entry, { sequence: g.preview }));
-    rowRefs.set('r' + row.id, row);
+// Stored AI items are keyed by content, not by teacher: submissions by record
+// id, page-level items by the normalized view scope.
+function scopeKeyFor(handler, options, target) {
+  const f = options.fields;
+  const scope = {
+    d: handler.domain._id, u: target._id, t: f.tid, p: f.pid || options.focus || '',
+    f: f.from, to: f.to, v: options.overview ? 'o' : 'd',
+    sp: options.span, b: options.before, a: options.after,
   };
-  for (const g of report.groups) {
-    if (g.outcome !== 'pending') continue;
-    for (let i = g.rows.length - 1; i >= 0; i--) {
-      if (!['AC', '?'].includes(g.rows[i].status)) { addSubmission(g, g.rows[i]); break; }
-    }
-  }
-  for (const g of report.groups) {
-    for (let i = g.rows.length - 1; i >= 0 && items.length < limit; i--) {
-      if (!['AC', '?'].includes(g.rows[i].status)) addSubmission(g, g.rows[i]);
-    }
-  }
-  for (const f of report.focus) {
-    if (items.length >= limit) break;
-    const id = 'f' + focusRefs.length;
-    items.push(focusItem(id, f));
-    focusRefs.push([id, f]);
-  }
-  for (const t of report.topics) {
-    if (items.length >= limit) break;
-    const id = 't' + topicRefs.length;
-    items.push(topicItem(id, t));
-    topicRefs.push([id, t]);
-  }
-  const found = await ai.briefs(settings, handler.user._id, items, { cacheMinutes: c.cacheMinutes });
-  for (const [id, row] of rowRefs) if (found[id]) row.aiBrief = found[id];
-  for (const g of report.groups) {
-    const lastFailed = [...g.rows].reverse().find(r => !['AC', '?'].includes(r.status));
-    if (lastFailed?.aiBrief) g.aiBrief = lastFailed.aiBrief;
-  }
-  for (const [id, f] of focusRefs) if (found[id]) f.aiBrief = found[id];
-  for (const [id, t] of topicRefs) if (found[id]) t.aiBrief = found[id];
-  if (found.summary) report.aiSummary = found.summary;
+  return createHash('sha1').update(JSON.stringify(scope)).digest('hex').slice(0, 16);
 }
 
-async function attachOverviewBriefs(handler, c, settings, entries, report, view) {
+function storedBrief(docs, key) {
+  const content = key ? docs.get(key)?.content : null;
+  return content && (content.finding || content.advice)
+    ? { finding: content.finding || '', advice: content.advice || '' } : null;
+}
+
+function detailAiItems(report, entries, scopeKey) {
+  const items = new Map();
+  report.aiKey = 's:' + scopeKey;
+  items.set(report.aiKey, summaryItem(report));
+  const byId = new Map(entries.map(e => [String(e.record._id), e]));
+  for (const g of report.groups) {
+    for (const row of g.rows) {
+      if (['AC', '?'].includes(row.status)) continue;
+      const entry = byId.get(row.id);
+      if (!entry || !usableSource(entry.record)) continue;
+      const key = 'r:' + row.id;
+      if (!items.has(key)) items.set(key, submissionItem(entry, { sequence: g.preview }));
+      row.aiKey = key;
+    }
+    const lastFailed = [...g.rows].reverse().find(r => r.aiKey);
+    if (lastFailed) g.aiKey = lastFailed.aiKey;
+  }
+  for (const f of report.focus) {
+    f.aiKey = 'f:' + scopeKey + ':' + f.name;
+    items.set(f.aiKey, focusItem(f));
+  }
+  for (const t of report.topics) {
+    t.aiKey = 't:' + scopeKey + ':' + t.name;
+    items.set(t.aiKey, topicItem(t));
+  }
+  return items;
+}
+
+function overviewKeys(view, scopeKey) {
   const o = view.overview;
-  if (!c.autoAi || !settings || !o.rows.length) return;
-  const limit = c.autoLimit;
-  const items = [summaryItem(report)];
-  const problems = new Map(entries.map(e => [String(e.problem.docId), e.problem]));
-  const selected = o.rows.filter(r => r.outcome === 'pending' && r.example).slice(0, Math.max(0, limit - items.length));
-  const records = selected.length ? await RecordModel.getMulti(handler.domain._id,
-    { _id: { $in: selected.map(r => new ObjectId(r.example)) } }, { maxTimeMS: 5000 })
-    .sort('_id', -1).limit(selected.length).project(projection).toArray() : [];
-  const byId = new Map(records.map(r => [String(r._id), r]));
-  const rowRefs = new Map(), topicRefs = [];
-  for (const row of selected) {
-    const record = byId.get(String(row.example));
-    if (!record || !usableSource(record)) continue;
-    const item = submissionItem(row.example, { record, problem: problems.get(String(row.docId)), status: row.latest },
-      { sequence: row.preview });
-    items.push(item);
-    rowRefs.set(item.id, row);
+  o.summary.aiKey = 's:' + scopeKey;
+  const keys = [o.summary.aiKey];
+  for (const row of o.rows) {
+    if (row.outcome !== 'pending' || !row.example) continue;
+    row.aiKey = 'r:' + row.example;
+    keys.push(row.aiKey);
   }
   for (const t of o.summary.topics || []) {
-    if (items.length >= limit) break;
-    const id = 't' + topicRefs.length;
-    items.push(topicItem(id, t));
-    topicRefs.push([id, t]);
+    t.aiKey = 't:' + scopeKey + ':' + t.name;
+    keys.push(t.aiKey);
   }
-  const found = await ai.briefs(settings, handler.user._id, items, { cacheMinutes: c.cacheMinutes });
-  for (const [id, row] of rowRefs) if (found[id]) row.aiBrief = found[id];
-  for (const [id, t] of topicRefs) if (found[id]) t.aiBrief = found[id];
-  if (found.summary) o.summary.aiSummary = found.summary;
+  return keys;
+}
+
+// Rebuild the evidence for one overview item on demand; only a clicked
+// submission loads source.
+async function overviewItemFor(handler, entries, report, view, scopeKey, key) {
+  const keys = overviewKeys(view, scopeKey);
+  if (!keys.includes(key)) return null;
+  const o = view.overview;
+  if (key === o.summary.aiKey) return summaryItem(report);
+  if (key.startsWith('t:')) {
+    const t = (o.summary.topics || []).find(x => x.aiKey === key);
+    return t ? topicItem(t) : null;
+  }
+  const row = o.rows.find(r => r.aiKey === key);
+  if (!row) return null;
+  const problems = new Map(entries.map(e => [String(e.problem.docId), e.problem]));
+  const records = await RecordModel.getMulti(handler.domain._id,
+    { _id: { $in: [new ObjectId(row.example)] } }, { maxTimeMS: 5000 })
+    .sort('_id', -1).limit(1).project(projection).toArray();
+  const record = records[0];
+  if (!record || !usableSource(record)) return null;
+  return submissionItem({ record, problem: problems.get(String(row.docId)), status: row.latest },
+    { sequence: row.preview });
 }
 
 async function activity(handler, domainId, tid) {
@@ -293,8 +305,9 @@ class StudyReviewHandler extends Handler {
       fields.student = String(this.user._id);
     }
     if (format && !c.allowExport) throw new PermissionError('study_review');
+    const aiError = AI_ERRORS[this.args?.ai_error] || '';
     this.response.template = 'study_review.html';
-    this.response.body = { ...fields, selfOnly };
+    this.response.body = { ...fields, selfOnly, aiError };
     if (!fields.student) return;
     const { target, task, entries, older, newer, truncated } = await selection(this, options);
     const report = analyze(entries, { overview });
@@ -307,7 +320,7 @@ class StudyReviewHandler extends Handler {
     }
 
     const base = { ...fields, student: target._id };
-    const view = { ...fields, uid: target._id, uname: target.uname, scope: task?.title || '普通练习', selfOnly };
+    const view = { ...fields, uid: target._id, uname: target.uname, scope: task?.title || '普通练习', selfOnly, aiError };
     if (settings && !selfOnly) {
       view.ai = { host: settings.host, model: settings.model, maxCode: ai.MAX_CODE, maxLines: ai.MAX_LINES };
       view.autoCompare = c.autoCompare;
@@ -316,15 +329,31 @@ class StudyReviewHandler extends Handler {
       view.overview = overviewPage(report, entries, base, options, truncated);
       if (!c.allowExport) view.overview.csv = null;
       view.detail = base;
-      if (settings && !selfOnly) await attachOverviewBriefs(this, c, settings, entries, report, view);
+      if (!selfOnly) {
+        const o = view.overview;
+        const keys = overviewKeys(view, scopeKeyFor(this, options, target));
+        const docs = await store.getMany(keys);
+        o.summary.aiSummary = storedBrief(docs, o.summary.aiKey);
+        for (const row of o.rows) if (row.aiKey) row.aiBrief = storedBrief(docs, row.aiKey);
+        for (const t of o.summary.topics || []) if (t.aiKey) t.aiBrief = storedBrief(docs, t.aiKey);
+      }
       this.response.body = view;
       return;
     }
     const latest = focus ? { ...base, focus, span, state, part } : base;
-    if (settings && !selfOnly) {
-      ai.offerComparisons(report, entries);
-      await attachDetailBriefs(this, c, settings, entries, report);
+    if (!selfOnly) {
+      const items = detailAiItems(report, entries, scopeKeyFor(this, options, target));
+      const docs = await store.getMany([...items.keys()]);
+      report.aiSummary = storedBrief(docs, report.aiKey);
+      for (const g of report.groups) {
+        for (const row of g.rows) row.aiBrief = storedBrief(docs, row.aiKey);
+        const lastFailed = [...g.rows].reverse().find(r => r.aiKey);
+        if (lastFailed) g.aiBrief = lastFailed.aiBrief;
+      }
+      for (const f of report.focus) f.aiBrief = storedBrief(docs, f.aiKey);
+      for (const t of report.topics) t.aiBrief = storedBrief(docs, t.aiKey);
     }
+    if (settings && !selfOnly) ai.offerComparisons(report, entries);
     view.report = report;
     view.latest = latest;
     view.summaryLink = { ...base, view: 'overview' };
@@ -346,13 +375,16 @@ class StudyReviewHandler extends Handler {
   async post() {
     const c = storedConfig();
     const { role, ai: settings } = authorize(this, c);
-    if (role !== 'teacher' || !settings) throw new PermissionError('study_review');
+    if (role !== 'teacher') throw new PermissionError('study_review');
+    const body = this.request.body && typeof this.request.body === 'object' ? this.request.body : {};
+    const action = body.aiAction === 'delete' ? 'delete' : body.aiAction === 'regenerate' ? 'regenerate' : 'view';
+    if (action !== 'delete' && !settings) throw new PermissionError('study_review');
     const { origin, referer } = this.request.headers;
     if (!URL.canParse(origin || referer) || new URL(origin || referer).host !== this.request.host) {
       throw new PermissionError('study_review');
     }
-    const options = parseDiagnosis(this.request.body);
-    await this.limitRate('study_review_ai', 60, 5, '{{user}}');
+    const options = parseDiagnosis(body);
+    if (action !== 'delete') await this.limitRate('study_review_ai', 60, 5, '{{user}}');
     const { entries } = await selection(this, options);
     const find = id => entries.find(e => String(e.record._id) === id);
     const target = find(options.rid);
@@ -362,15 +394,110 @@ class StudyReviewHandler extends Handler {
       throw new ValidationError('rid');
     }
     const { problem } = target;
+    const deepKey = 'd:' + options.rid + ':' + (options.compare || '-');
+    if (action === 'delete') {
+      await store.remove(deepKey);
+      this.response.redirect = this.url('study_review', { query: options.fields });
+      return;
+    }
+    const facts = {
+      pid: problem.pid || String(problem.docId), title: problem.title, rid: options.rid,
+      status: target.status, compare: options.compare, compareStatus: ref?.status, back: options.fields,
+    };
+    const stored = action === 'view' ? await store.get(deepKey) : null;
+    if (stored?.content && stored.domainId === this.domain._id) {
+      this.response.template = 'study_review_diagnosis.html';
+      this.response.body = { ...stored.content, aiModelName: stored.model, ...facts };
+      return;
+    }
     // Don't resolve references across domains or read attachments.
     const statements = await ProblemModel.getStatements(problem, false);
-    const result = await ai.diagnose(settings, this.user._id, target, ref, statements, undefined, { cacheMinutes: c.cacheMinutes });
+    const result = await ai.diagnose(settings, this.user._id, target, ref, statements);
+    if (!result.error) {
+      await store.put({
+        _id: deepKey, kind: 'deep', domainId: this.domain._id, content: result,
+        model: settings.model, host: settings.host, uid: this.user._id,
+      });
+    }
     this.response.template = 'study_review_diagnosis.html';
-    this.response.body = {
-      ...result, aiModelName: settings.model, pid: problem.pid || String(problem.docId), title: problem.title,
-      rid: options.rid, status: target.status, compare: options.compare, compareStatus: ref?.status,
-      back: options.fields,
-    };
+    this.response.body = { ...result, aiModelName: settings.model, ...facts };
+  }
+}
+
+class StudyReviewAiHandler extends Handler {
+  finish(referer, code) {
+    const url = new URL(referer);
+    if (code) {
+      url.searchParams.set('ai_error', code);
+      this.response.redirect = url.pathname + url.search;
+      return;
+    }
+    if (url.searchParams.has('ai_error')) {
+      url.searchParams.delete('ai_error');
+      this.response.redirect = url.pathname + url.search;
+      return;
+    }
+    this.response.redirect = referer;
+  }
+
+  async post() {
+    const c = storedConfig();
+    const { role, ai: settings } = authorize(this, c);
+    if (role !== 'teacher') throw new PermissionError('study_review');
+    const { origin, referer } = this.request.headers;
+    const ref = referer || origin;
+    if (!URL.canParse(ref) || new URL(ref).host !== this.request.host) throw new PermissionError('study_review');
+    const body = this.request.body && typeof this.request.body === 'object' ? this.request.body : {};
+    const key = typeof body.key === 'string' ? body.key : '';
+    if (!/^[rsft]:/.test(key) || key.length > 400) throw new ValidationError('key');
+    const op = body.op === 'delete' ? 'delete' : body.op === 'regenerate' ? 'regenerate' : 'view';
+    if (op === 'delete') {
+      const doc = await store.get(key);
+      if (doc && doc.domainId === this.domain._id) await store.remove(key);
+      this.finish(ref);
+      return;
+    }
+    const options = parseQuery(Object.fromEntries(new URL(ref).searchParams));
+    if (options.format) throw new ValidationError('format');
+    if (op === 'view') {
+      const stored = await store.get(key);
+      if (stored?.domainId === this.domain._id && stored.content) {
+        this.finish(ref);
+        return;
+      }
+    }
+    if (!settings) {
+      this.finish(ref, 'noai');
+      return;
+    }
+    const { target, entries, truncated } = await selection(this, options);
+    const report = analyze(entries, { overview: options.overview });
+    const scope = scopeKeyFor(this, options, target);
+    let item;
+    if (options.overview) {
+      const base = { ...options.fields, student: target._id };
+      const view = { overview: overviewPage(report, entries, base, options, truncated) };
+      item = await overviewItemFor(this, entries, report, view, scope, key);
+    } else {
+      item = detailAiItems(report, entries, scope).get(key) || null;
+    }
+    if (!item) {
+      this.finish(ref, 'missing');
+      return;
+    }
+    await this.limitRate('study_review_ai', 60, 5, '{{user}}');
+    const found = await ai.briefs(settings, this.user._id, [item]);
+    const content = found.item;
+    if (!content) {
+      this.finish(ref, 'fail');
+      return;
+    }
+    await store.put({
+      _id: key, kind: STORE_KINDS[key[0]], domainId: this.domain._id,
+      content: { finding: content.finding || '', advice: content.advice || '' },
+      model: settings.model, host: settings.host, uid: this.user._id,
+    });
+    this.finish(ref);
   }
 }
 
@@ -380,8 +507,7 @@ class StudyReviewConfigHandler extends Handler {
     const c = storedConfig();
     this.response.template = 'study_review_config.html';
     this.response.body = {
-      form: config.toForm(c), status: config.toForm(c), errors: [], saved: this.args?.saved === '1',
-      info: describe(c), maxAutoLimit: config.MAX_AUTO_LIMIT,
+      form: config.toForm(c), status: config.toForm(c), errors: [], saved: this.args?.saved === '1', info: describe(c),
     };
   }
 
@@ -392,8 +518,7 @@ class StudyReviewConfigHandler extends Handler {
     if (result.errors.length) {
       this.response.template = 'study_review_config.html';
       this.response.body = {
-        form: result.form, status: config.toForm(previous), errors: result.errors, saved: false,
-        info: describe(previous), maxAutoLimit: config.MAX_AUTO_LIMIT,
+        form: result.form, status: config.toForm(previous), errors: result.errors, saved: false, info: describe(previous),
       };
       return;
     }
@@ -404,6 +529,7 @@ class StudyReviewConfigHandler extends Handler {
 
 exports.apply = function apply(ctx) {
   ctx.Route('study_review', '/study-review', StudyReviewHandler, PERM.PERM_VIEW_RECORD);
+  ctx.Route('study_review_ai', '/study-review/ai', StudyReviewAiHandler, PERM.PERM_VIEW_RECORD);
   ctx.Route('manage_study_review', '/manage/study-review', StudyReviewConfigHandler);
   ctx.injectUI('ControlPanel', 'manage_study_review', { icon: 'wrench', before: 'manage_config' }, PRIV.PRIV_EDIT_SYSTEM);
   ctx.injectUI('Nav', 'study_review', { prefix: 'study_review', before: 'ranking' },

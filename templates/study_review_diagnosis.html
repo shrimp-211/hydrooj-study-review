@@ -17,6 +17,35 @@
         <a class="sr-link" href="{{ url('record_detail', rid=rid) }}">目标提交 · {{ status }}</a>
         {% if compare %}<a class="sr-link" href="{{ url('record_detail', rid=compare) }}">对照提交 · {{ compareStatus }}</a>{% endif %}
       </div>
+      {% if answer %}
+        <div class="sr-ai-actions">
+          <form method="post" action="{{ url('study_review') }}">
+            <input type="hidden" name="consent" value="send">
+            <input type="hidden" name="student" value="{{ back.student }}">
+            <input type="hidden" name="tid" value="{{ back.tid }}">
+            <input type="hidden" name="pid" value="{{ back.pid }}">
+            <input type="hidden" name="from" value="{{ back.from }}">
+            <input type="hidden" name="to" value="{{ back.to }}">
+            <input type="hidden" name="rid" value="{{ rid }}">
+            {% if compare %}<input type="hidden" name="compare" value="{{ compare }}">{% endif %}
+            <input type="hidden" name="aiAction" value="regenerate">
+            <button type="submit" class="sr-ai-btn">重新生成</button>
+          </form>
+          <form method="post" action="{{ url('study_review') }}">
+            <input type="hidden" name="consent" value="send">
+            <input type="hidden" name="student" value="{{ back.student }}">
+            <input type="hidden" name="tid" value="{{ back.tid }}">
+            <input type="hidden" name="pid" value="{{ back.pid }}">
+            <input type="hidden" name="from" value="{{ back.from }}">
+            <input type="hidden" name="to" value="{{ back.to }}">
+            <input type="hidden" name="rid" value="{{ rid }}">
+            {% if compare %}<input type="hidden" name="compare" value="{{ compare }}">{% endif %}
+            <input type="hidden" name="aiAction" value="delete">
+            <button type="submit" class="sr-ai-btn">删除已保存结果</button>
+          </form>
+        </div>
+        <p class="sr-muted">结果已永久保存，再次提交相同目标与对照会直接显示，不会重新生成；可点击上方按钮重新生成或删除。</p>
+      {% endif %}
       {% if error %}
         <p class="sr-notice">{{ error }}</p>
         <p>原复盘页仍保留本地分析。请返回原页再次选择提交。</p>

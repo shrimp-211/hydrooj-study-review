@@ -1,3 +1,4 @@
+{% import "study_review_ai_actions.html" as ai_actions with context %}
 <section class="section sr-panel">
   <h2 id="sr-topics">知识点复测</h2>
   <p class="sr-muted">按题库标签归类，每题只计一次。换题首交通过仅指样本内先改对一题，随后另一题从首次提交起持续通过。无法据此判断是否独立完成。</p>
@@ -8,9 +9,8 @@
         <span class="sr-badge{% if t.pending %} sr-pending{% elif t.solved %} sr-passed{% endif %}">{{ t.label }}</span>
         <span class="sr-seq">{{ t.total }} 题 · 最新通过 {{ t.solved }} · 待复盘 {{ t.pending }}{% if t.unknown %} · 暂无结果 {{ t.unknown }}{% endif %}</span>
       </summary>
-      {% if t.aiBrief %}
-        {% if t.aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ t.aiBrief.finding }}</p>{% endif %}
-        {% if t.aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ t.aiBrief.advice }}</p>{% endif %}
+      {% if t.aiBrief or (ai and t.aiKey) %}
+        {{ ai_actions.brief(t.aiBrief, t.aiKey, ai) }}
       {% else %}
         <p>{{ t.action }}</p>
       {% endif %}
