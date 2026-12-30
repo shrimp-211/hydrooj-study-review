@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { settings, diagnose, offerComparisons, eligible, MAX_CODE, MAX_LINES } = require('../diagnosis');
+const { settings, resolve, diagnose, offerComparisons, eligible, MAX_CODE, MAX_LINES } = require('../diagnosis');
 const { analyze } = require('../review');
 
 const env = {
@@ -46,6 +46,21 @@ test('AI needs server configuration, supported transport and optional teacher me
   assert.equal(endpoint('https://api.openai.com/v1/'), 'https://api.openai.com/v1/chat/completions');
   assert.equal(endpoint('https://api.openai.com'), 'https://api.openai.com/chat/completions');
   assert.equal(endpoint('https://api.openai.com/v1/chat/completions/'), 'https://api.openai.com/v1/chat/completions');
+});
+
+test('control panel overrides replace environment fields and keep validation on the merged result', () => {
+  const override = { url: 'https://panel.example.org/v1', model: 'panel-model', key: 'panel-key', uids: '7, 8' };
+  const c = settings(7, {}, override);
+  assert.deepEqual(c, { url: 'https://panel.example.org/v1/chat/completions', host: 'panel.example.org', model: 'panel-model', key: 'panel-key' });
+  assert.equal(settings(9, {}, override), null);
+  assert.equal(resolve({}, override).users, '7, 8');
+  const mixed = settings(41, env, { model: 'ui-model' });
+  assert.equal(mixed.url, config.url);
+  assert.equal(mixed.model, 'ui-model');
+  assert.equal(mixed.key, 'not-a-real-key');
+  assert.equal(settings(41, env, { url: 'http://remote.example/v1' }), null);
+  assert.equal(settings(41, { ...env, HYDRO_STUDY_REVIEW_AI_UIDS: '' }, { uids: '41' }).model, 'test-model');
+  assert.deepEqual(settings(41, env, { uids: '' }), config);
 });
 
 test('only a readable failed version gets an offer, with a comparable AC preferred', () => {

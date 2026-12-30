@@ -8,10 +8,11 @@
         <h1>学情复盘</h1>
         <span class="sr-muted">北京时间 · UTC+8</span>
       </div>
+      {% if selfOnly %}<p class="sr-notice">学生视图：仅显示你本人的提交记录，不能查看其他学生，也不提供 AI 错因诊断。</p>{% endif %}
       <form method="get" action="{{ url('study_review') }}">
         <div class="sr-filters">
           <label>学生 UID 或用户名
-            <input name="student" class="textbox" required maxlength="80" value="{{ student }}" autocomplete="off" placeholder="输入 UID 或用户名">
+            <input name="student" class="textbox" required maxlength="80" value="{{ student }}" autocomplete="off" placeholder="输入 UID 或用户名"{% if selfOnly %} readonly{% endif %}>
           </label>
           <label>比赛 / 作业 ID
             <input name="tid" class="textbox" value="{{ tid }}" maxlength="24" pattern="[a-fA-F0-9]{24}" placeholder="留空查询普通练习">
@@ -94,7 +95,7 @@
         <p class="sr-muted">待复盘的题排在前面。展开看提交过程，点击评测结果查看原提交。? 表示评测中、系统错误等未计成败的状态。</p>
         {% if ai %}
           <p class="sr-muted">在错误提交下展开 AI 错因诊断。仅支持可读取且不超过 {{ ai.maxCode }} 个字符单元、{{ ai.maxLines }} 行的源码。</p>
-        {% elif report.focus.length %}
+        {% elif report.focus.length and not selfOnly %}
           <p class="sr-muted">当前账号未启用 AI 错因诊断。下方为本地规则分析。</p>
         {% endif %}
         {% for g in report.groups %}

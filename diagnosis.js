@@ -5,12 +5,17 @@ const MAX_LINES = 1200;
 const MAX_REPLY_BYTES = 192 * 1024;
 const active = new Set();
 
-function settings(uid, env = process.env) {
-  const model = env.HYDRO_STUDY_REVIEW_AI_MODEL?.trim();
-  const endpoint = env.HYDRO_STUDY_REVIEW_AI_URL?.trim();
-  const users = env.HYDRO_STUDY_REVIEW_AI_UIDS;
-  if (!model || !endpoint || !Number.isSafeInteger(uid) || uid < 1) return null;
-  if (users !== undefined && !users.split(',').some(s => s.trim() === String(uid))) return null;
+// Panel settings override the matching environment variables field by field.
+function pick(override, name, env, envName) {
+  const value = typeof override?.[name] === 'string' ? override[name].trim() : '';
+  return value || env[envName];
+}
+
+function resolve(env = process.env, override = {}) {
+  const model = (pick(override, 'model', env, 'HYDRO_STUDY_REVIEW_AI_MODEL') || '').trim();
+  const endpoint = (pick(override, 'url', env, 'HYDRO_STUDY_REVIEW_AI_URL') || '').trim();
+  const users = pick(override, 'uids', env, 'HYDRO_STUDY_REVIEW_AI_UIDS');
+  if (!model || !endpoint) return null;
   let url;
   try { url = new URL(endpoint); } catch { return null; }
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
@@ -19,7 +24,16 @@ function settings(uid, env = process.env) {
   // Accept a standard OpenAI base URL (e.g. https://api.openai.com/v1) or a full chat completions URL.
   const path = url.pathname.replace(/\/+$/, '');
   url.pathname = /\/chat\/completions$/i.test(path) ? path : path + '/chat/completions';
-  return { url: url.href, host: url.host, model, key: env.HYDRO_STUDY_REVIEW_AI_KEY?.trim() };
+  const key = (pick(override, 'key', env, 'HYDRO_STUDY_REVIEW_AI_KEY') || '').trim();
+  return { url: url.href, host: url.host, model, key, users };
+}
+
+function settings(uid, env = process.env, override = {}) {
+  const base = resolve(env, override);
+  if (!base || !Number.isSafeInteger(uid) || uid < 1) return null;
+  if (base.users !== undefined && !base.users.split(',').some(s => s.trim() === String(uid))) return null;
+  const { users, ...config } = base;
+  return config;
 }
 
 function eligible(entry) {
@@ -219,4 +233,4 @@ async function diagnose(config, uid, target, reference, statements, send = fetch
   }
 }
 
-module.exports = { settings, eligible, offerComparisons, diagnose, MAX_CODE, MAX_LINES };
+module.exports = { settings, resolve, eligible, offerComparisons, diagnose, MAX_CODE, MAX_LINES };

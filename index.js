@@ -1,16 +1,16 @@
 'use strict';
 
 const {
-  Handler, PERM, STATUS, ObjectId, PermissionError, UserNotFoundError, ValidationError,
-  UserModel, ProblemModel, RecordModel, ContestModel,
+  Handler, PERM, PRIV, STATUS, ObjectId, PermissionError, UserNotFoundError, ValidationError,
+  UserModel, ProblemModel, RecordModel, ContestModel, SystemModel,
 } = require('hydrooj');
 const { analyze, toText } = require('./review');
 const { parseQuery, parseDiagnosis, metadata, projection } = require('./query');
 const { OVERVIEW_LIMIT, range, overviewPage, toCsv } = require('./overview');
 const ai = require('./diagnosis');
+const config = require('./config');
 
 // Addons load site-wide. Keep both navigation and direct requests scoped to this domain.
-const DOMAIN = (process.env.HYDRO_STUDY_REVIEW_DOMAIN ?? 'demo').trim().toLowerCase();
 const problemFields = ['docId', 'domainId', 'title', 'pid', 'tag', 'hidden', 'owner', 'maintainer'];
 const required = [PERM.PERM_VIEW_PROBLEM, PERM.PERM_VIEW_RECORD, PERM.PERM_READ_RECORD_CODE];
 const verdicts = new Map([
@@ -20,9 +20,49 @@ const verdicts = new Map([
   [STATUS.STATUS_OUTPUT_LIMIT_EXCEEDED, 'OLE'], [STATUS.STATUS_FORMAT_ERROR, 'PE'],
 ]);
 
-function enabled(handler) {
+function storedConfig() {
+  return config.normalize(SystemModel.get(config.KEY));
+}
+
+function defaultDomain() {
+  return (process.env.HYDRO_STUDY_REVIEW_DOMAIN || 'demo').trim().toLowerCase();
+}
+
+function activeDomain(c) {
+  return c.domain || defaultDomain();
+}
+
+function enabled(handler, c) {
   const id = handler.domain?._id;
-  return !!DOMAIN && id?.toLowerCase() === DOMAIN && handler.args?.domainId === id;
+  const domain = activeDomain(c);
+  return !!domain && id?.toLowerCase() === domain && handler.args?.domainId === id;
+}
+
+// Teachers hold all three permissions. With students enabled, signed-in users who
+// can view problems get a restricted view of their own records only.
+function roleOf(handler, c) {
+  if (!enabled(handler, c)) return '';
+  if (required.every(permission => handler.user.hasPerm(permission))) return 'teacher';
+  if (c.students && handler.user._id > 0
+      && handler.user.hasPriv(PRIV.PRIV_USER_PROFILE)
+      && handler.user.hasPerm(PERM.PERM_VIEW_PROBLEM)) return 'student';
+  return '';
+}
+
+function navVisible(handler, c) {
+  return !!c.nav && !!roleOf(handler, c);
+}
+
+function describe(c) {
+  const effective = ai.resolve(process.env, c.ai);
+  return {
+    domain: activeDomain(c),
+    defaultDomain: defaultDomain(),
+    ai: effective ? {
+      host: effective.host, model: effective.model,
+      whitelist: effective.users === undefined ? '不限制' : (effective.users.trim() || '空（无人可用）'),
+    } : null,
+  };
 }
 
 async function activity(handler, domainId, tid) {
@@ -92,14 +132,13 @@ async function page(handler, target, task, options) {
   return result;
 }
 
-function authorize(handler) {
-  if (!enabled(handler)) throw new PermissionError('study_review');
-  // Hydro hasPerm(a, b) means OR. Enforce each permission separately.
-  for (const permission of required) handler.checkPerm(permission);
+function authorize(handler, c) {
+  const role = roleOf(handler, c);
+  if (!role) throw new PermissionError('study_review');
   handler.response.addHeader('Cache-Control', 'private, no-store');
-  const config = ai.settings(handler.user._id);
-  handler.response.addHeader('Referrer-Policy', config ? 'same-origin' : 'no-referrer');
-  return config;
+  const settings = role === 'teacher' ? ai.settings(handler.user._id, process.env, c.ai) : null;
+  handler.response.addHeader('Referrer-Policy', settings ? 'same-origin' : 'no-referrer');
+  return { role, ai: settings };
 }
 
 async function selection(handler, options) {
@@ -113,11 +152,22 @@ async function selection(handler, options) {
 
 class StudyReviewHandler extends Handler {
   async get() {
-    const config = authorize(this);
+    const c = storedConfig();
+    const { role, ai: settings } = authorize(this, c);
+    const selfOnly = role === 'student';
     const options = parseQuery(this.args);
     const { fields, format, overview, focus, state, part, span } = options;
+    if (selfOnly) {
+      // Students may only request their own records; the student field is pinned to their UID.
+      const asked = fields.student.toLowerCase();
+      if (asked && asked !== String(this.user._id) && asked !== String(this.user.uname || '').toLowerCase()) {
+        throw new PermissionError('study_review');
+      }
+      fields.student = String(this.user._id);
+    }
+    if (format && !c.allowExport) throw new PermissionError('study_review');
     this.response.template = 'study_review.html';
-    this.response.body = fields;
+    this.response.body = { ...fields, selfOnly };
     if (!fields.student) return;
     const { target, task, entries, older, newer, truncated } = await selection(this, options);
     const report = analyze(entries, { overview });
@@ -130,16 +180,17 @@ class StudyReviewHandler extends Handler {
     }
 
     const base = { ...fields, student: target._id };
-    const view = { ...fields, uid: target._id, uname: target.uname, scope: task?.title || '普通练习' };
-    if (config) view.ai = { host: config.host, model: config.model, maxCode: ai.MAX_CODE, maxLines: ai.MAX_LINES };
+    const view = { ...fields, uid: target._id, uname: target.uname, scope: task?.title || '普通练习', selfOnly };
+    if (settings && !selfOnly) view.ai = { host: settings.host, model: settings.model, maxCode: ai.MAX_CODE, maxLines: ai.MAX_LINES };
     if (overview) {
       view.overview = overviewPage(report, entries, base, options, truncated);
+      if (!c.allowExport) view.overview.csv = null;
       view.detail = base;
       this.response.body = view;
       return;
     }
     const latest = focus ? { ...base, focus, span, state, part } : base;
-    if (config) ai.offerComparisons(report, entries);
+    if (settings && !selfOnly) ai.offerComparisons(report, entries);
     view.report = report;
     view.latest = latest;
     view.summaryLink = { ...base, view: 'overview' };
@@ -151,7 +202,7 @@ class StudyReviewHandler extends Handler {
     if (older) view.older = { ...latest, before: older };
     if (newer) view.newer = { ...latest, after: newer };
     if (options.before || options.after) view.paged = true;
-    if (entries.length) {
+    if (entries.length && c.allowExport) {
       // Pin both ends to visible records so new submissions don't shift an export.
       view.download = { ...base, pid: view.pid, format: 'txt', span: range(entries) };
     }
@@ -159,8 +210,9 @@ class StudyReviewHandler extends Handler {
   }
 
   async post() {
-    const config = authorize(this);
-    if (!config) throw new PermissionError('study_review');
+    const c = storedConfig();
+    const { role, ai: settings } = authorize(this, c);
+    if (role !== 'teacher' || !settings) throw new PermissionError('study_review');
     const { origin, referer } = this.request.headers;
     if (!URL.canParse(origin || referer) || new URL(origin || referer).host !== this.request.host) {
       throw new PermissionError('study_review');
@@ -178,18 +230,42 @@ class StudyReviewHandler extends Handler {
     const { problem } = target;
     // Don't resolve references across domains or read attachments.
     const statements = await ProblemModel.getStatements(problem, false);
-    const result = await ai.diagnose(config, this.user._id, target, ref, statements);
+    const result = await ai.diagnose(settings, this.user._id, target, ref, statements);
     this.response.template = 'study_review_diagnosis.html';
     this.response.body = {
-      ...result, aiModelName: config.model, pid: problem.pid || String(problem.docId), title: problem.title,
+      ...result, aiModelName: settings.model, pid: problem.pid || String(problem.docId), title: problem.title,
       rid: options.rid, status: target.status, compare: options.compare, compareStatus: ref?.status,
       back: options.fields,
     };
   }
 }
 
+class StudyReviewConfigHandler extends Handler {
+  async get() {
+    this.checkPriv(PRIV.PRIV_EDIT_SYSTEM);
+    const c = storedConfig();
+    this.response.template = 'study_review_config.html';
+    this.response.body = { form: config.toForm(c), errors: [], saved: this.args?.saved === '1', info: describe(c) };
+  }
+
+  async post() {
+    this.checkPriv(PRIV.PRIV_EDIT_SYSTEM);
+    const previous = storedConfig();
+    const result = config.fromForm(this.request.body, previous);
+    if (result.errors.length) {
+      this.response.template = 'study_review_config.html';
+      this.response.body = { form: result.form, errors: result.errors, saved: false, info: describe(previous) };
+      return;
+    }
+    await SystemModel.set(config.KEY, result.value);
+    this.response.redirect = this.url('manage_study_review', { query: { saved: '1' } });
+  }
+}
+
 exports.apply = function apply(ctx) {
   ctx.Route('study_review', '/study-review', StudyReviewHandler, PERM.PERM_VIEW_RECORD);
+  ctx.Route('manage_study_review', '/manage/study-review', StudyReviewConfigHandler);
+  ctx.injectUI('ControlPanel', 'manage_study_review', { icon: 'wrench', before: 'manage_config' }, PRIV.PRIV_EDIT_SYSTEM);
   ctx.injectUI('Nav', 'study_review', { prefix: 'study_review', before: 'ranking' },
-    h => enabled(h) && required.every(permission => h.user.hasPerm(permission)));
+    h => navVisible(h, storedConfig()));
 };

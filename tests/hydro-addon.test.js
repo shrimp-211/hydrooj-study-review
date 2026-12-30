@@ -18,18 +18,29 @@ const student = { _id: 91234, uname: 'student-name' };
 const tid = 'abcdef123456789012345678';
 const perms = ['VIEW_PROBLEM', 'VIEW_RECORD', 'READ_RECORD_CODE', 'VIEW_CONTEST', 'VIEW_HOMEWORK',
   'VIEW_HIDDEN_HOMEWORK', 'VIEW_HIDDEN_CONTEST', 'VIEW_PROBLEM_HIDDEN'];
+const PRIV = { PRIV_USER_PROFILE: 1, PRIV_EDIT_SYSTEM: 2 };
+const stored = new Map();
 const problems = {
   1: { domainId, docId: 1, pid: 'P1', title: '可见' },
   2: { domainId, docId: 2, pid: 'P2', title: '不可见', hidden: true },
   3: { domainId, docId: 3, pid: 'P3', title: '可见的另一题', tag: ['排序'] },
 };
-let task, records, requests, groups, permissions;
+let task, records, requests, groups, permissions, privs;
 const hydro = {
-  ObjectId, PermissionError, ValidationError, UserNotFoundError,
+  ObjectId, PermissionError, ValidationError, UserNotFoundError, PRIV,
   PERM: Object.fromEntries(perms.map(p => ['PERM_' + p, p])),
   STATUS: { STATUS_ACCEPTED: 1, STATUS_WRONG_ANSWER: 2, STATUS_COMPILE_ERROR: 7 },
+  SystemModel: {
+    get: key => stored.get(key),
+    set: async (key, value) => { stored.set(key, value); return value; },
+  },
   Handler: class {
     checkPerm(p) { if (!this.user.hasPerm(p)) throw new PermissionError(p); }
+    checkPriv(p) { if (!this.user.hasPriv(p)) throw new PermissionError(p); }
+    url(name, kwargs = {}) {
+      const query = kwargs.query ? '?' + new URLSearchParams(kwargs.query).toString() : '';
+      return '/' + name + query;
+    }
   },
   ContestModel: {
     get: async () => task, isDone: t => t.done, isLocked: t => t.locked,
@@ -80,17 +91,23 @@ const original = Module._load;
 const loader = mock.method(Module, '_load', function (id, ...args) {
   return id === 'hydrooj' ? hydro : original.call(this, id, ...args);
 });
-let Handler, navigation, parseQuery;
+let Handler, navigation, controlPanel, handlers, parseQuery;
 process.env.HYDRO_STUDY_REVIEW_DOMAIN = domainId;
 try {
+  handlers = {};
   require('../index').apply({
-    Route(name, path, Type) { Handler = Type; },
-    injectUI(node, name, config, check) { navigation = check; },
+    Route(name, path, Type) { handlers[name] = Type; },
+    injectUI(node, name, config, check) {
+      if (node === 'Nav') navigation = check;
+      if (node === 'ControlPanel') controlPanel = { name, config, check };
+    },
   });
+  Handler = handlers.study_review;
   ({ parseQuery } = require('../query'));
 } finally {
   loader.mock.restore();
 }
+const config = require('../config');
 
 function record(n, extra = {}) {
   return {
@@ -99,26 +116,36 @@ function record(n, extra = {}) {
   };
 }
 
-function handler(args, domain = domainId) {
+function handler(args, domain = domainId, who = {}) {
   const headers = {};
   return Object.assign(new Handler(), {
     domain: { _id: domain }, args: { student: student.uname, domainId: domain, ...args },
     response: { headers, addHeader(k, v) { headers[k] = v; } },
-    user: { _id: 99, hasPerm: p => permissions.has(p), own: () => false },
+    user: { _id: 99, uname: 'teacher', hasPerm: p => permissions.has(p), hasPriv: p => privs.has(p), own: () => false, ...who },
   });
 }
 
-async function request(args = {}) {
-  const h = handler(Object.fromEntries(Object.entries(args).map(([k, v]) => [k, String(v)])));
+async function request(args = {}, who) {
+  const h = handler(Object.fromEntries(Object.entries(args).map(([k, v]) => [k, String(v)])), domainId, who);
   await h.get();
   return h.response;
+}
+
+function configHandler(who = {}, body) {
+  const headers = {};
+  return Object.assign(new handlers.manage_study_review(), {
+    domain: { _id: domainId }, args: {}, request: { body }, response: { headers, addHeader(k, v) { headers[k] = v; } },
+    user: { _id: 99, uname: 'admin', hasPerm: p => permissions.has(p), hasPriv: p => privs.has(p), own: () => false, ...who },
+  });
 }
 
 beforeEach(() => {
   requests = [];
   records = [];
   groups = [];
+  stored.clear();
   permissions = new Set(perms.slice(0, 5));
+  privs = new Set([PRIV.PRIV_USER_PROFILE]);
   task = { rule: 'acm', done: true, docId: new ObjectId(tid), title: '比赛' };
 });
 
@@ -458,4 +485,182 @@ test('AI revalidates target and comparison ownership, verdict, language, problem
   assert.equal(h.response.body.answer.issues[0].line, 1);
   assert.match(h.response.headers['Cache-Control'], /no-store/);
   assert.doesNotMatch(JSON.stringify(h.response), /fixture-key|secret|"model":/);
+});
+
+test('control panel registers a dedicated page protected by system privilege', async () => {
+  assert.equal(controlPanel.name, 'manage_study_review');
+  assert.equal(controlPanel.check, PRIV.PRIV_EDIT_SYSTEM);
+  await assert.rejects(configHandler().get(), PermissionError);
+  await assert.rejects(configHandler({}, {}).post(), PermissionError);
+  privs.add(PRIV.PRIV_EDIT_SYSTEM);
+  const page = configHandler();
+  await page.get();
+  assert.equal(page.response.template, 'study_review_config.html');
+  assert.deepEqual(page.response.body.form, {
+    domain: '', students: false, nav: true, allowExport: true, aiUrl: '', aiModel: '', aiUids: '', keySet: false,
+  });
+  assert.deepEqual(page.response.body.errors, []);
+  assert.equal(page.response.body.saved, false);
+  assert.equal(page.response.body.info.domain, domainId);
+  assert.equal(page.response.body.info.defaultDomain, domainId);
+  assert.equal(page.response.body.info.ai, null);
+  const saved = configHandler();
+  saved.args = { saved: '1' };
+  await saved.get();
+  assert.equal(saved.response.body.saved, true);
+});
+
+test('control panel saves sanitized settings, validates input and never echoes the API key', async () => {
+  privs.add(PRIV.PRIV_EDIT_SYSTEM);
+  const secret = 'sk-panel-secret-1234567890abcdef';
+  const h = configHandler({}, {
+    domain: 'Class-Two', students: 'on', nav: 'on', allowExport: 'on',
+    aiUrl: 'https://api.openai.com/v1', aiModel: 'gpt-x', aiKey: secret, aiUids: '12, 34',
+  });
+  await h.post();
+  assert.equal(h.response.redirect, '/manage_study_review?saved=1');
+  assert.deepEqual(stored.get(config.KEY), {
+    domain: 'class-two', students: true, nav: true, allowExport: true,
+    ai: { url: 'https://api.openai.com/v1', model: 'gpt-x', key: secret, uids: '12, 34' },
+  });
+  const page = configHandler();
+  await page.get();
+  const body = page.response.body;
+  assert.equal(body.form.domain, 'class-two');
+  assert.equal(body.form.keySet, true);
+  assert.match(body.form.aiUrl, /api\.openai\.com/);
+  assert.equal(body.info.domain, 'class-two');
+  assert.equal(body.info.ai.host, 'api.openai.com');
+  assert.equal(body.info.ai.model, 'gpt-x');
+  assert.equal(body.info.ai.whitelist, '12, 34');
+  assert.doesNotMatch(JSON.stringify(body), new RegExp(secret));
+
+  // Blank key keeps the stored key; omitted checkboxes turn options off.
+  const keep = configHandler({}, { aiKey: '', aiUrl: 'https://api.openai.com/v1', aiModel: 'gpt-x' });
+  await keep.post();
+  assert.equal(stored.get(config.KEY).ai.key, secret);
+  assert.deepEqual(
+    [stored.get(config.KEY).students, stored.get(config.KEY).nav, stored.get(config.KEY).allowExport],
+    [false, false, false],
+  );
+
+  // Clearing the key removes it.
+  const clear = configHandler({}, { clearKey: 'on', nav: 'on', allowExport: 'on' });
+  await clear.post();
+  assert.equal(stored.get(config.KEY).ai.key, '');
+  assert.equal(stored.get(config.KEY).ai.url, '');
+
+  // Invalid input renders errors and leaves stored settings untouched.
+  const before = stored.get(config.KEY);
+  const bad = configHandler({}, {
+    domain: 'bad domain!', aiUrl: 'http://remote.example/v1', aiModel: 'm', aiKey: 'sk-fresh-key', aiUids: 'a,b',
+  });
+  await bad.post();
+  const errors = bad.response.body.errors;
+  assert.equal(errors.length, 4);
+  assert.equal(bad.response.body.form.domain, 'bad domain!');
+  assert.equal(bad.response.body.form.aiKey, undefined);
+  assert.doesNotMatch(JSON.stringify(bad.response.body), /sk-fresh-key/);
+  assert.equal(stored.get(config.KEY), before);
+  const badKey = configHandler({}, { aiKey: 'line\nbreak' });
+  await badKey.post();
+  assert.deepEqual(badKey.response.body.errors, ['API Key 格式无效。']);
+  assert.equal(stored.get(config.KEY), before);
+  const valid = configHandler({}, { aiUids: '12,34', aiModel: 'm', students: 'on' });
+  await valid.post();
+  assert.equal(stored.get(config.KEY).ai.uids, '12,34');
+});
+
+test('students see the nav and page only when enabled, and then only their own records', async () => {
+  const pupil = { _id: 91234, uname: 'pupil' };
+  permissions = new Set(['VIEW_PROBLEM', 'VIEW_CONTEST', 'VIEW_HOMEWORK']);
+  records = [record(1, { uid: 91234, status: 2 }), record(2, { uid: 99 })];
+  assert.equal(navigation(handler({}, domainId, pupil)), false);
+  await assert.rejects(request({ student: '' }, pupil), PermissionError);
+  assert.equal(requests.length, 0);
+
+  stored.set(config.KEY, { students: true });
+  assert.equal(navigation(handler({}, domainId, pupil)), true);
+  const own = (await request({ student: '' }, pupil)).body;
+  assert.equal(own.selfOnly, true);
+  assert.equal(own.student, '91234');
+  assert.equal(own.report.total, 1);
+  assert.equal(own.ai, undefined);
+  assert.ok(own.download);
+  await assert.rejects(request({ student: '99' }, pupil), PermissionError);
+  await assert.rejects(request({ student: 'student-name' }, pupil), PermissionError);
+  permissions.add('READ_RECORD_CODE');
+  const detail = (await request({ student: 'pupil', pid: 'P1' }, pupil)).body;
+  assert.equal(detail.report.total, 1);
+  assert.equal(detail.ai, undefined);
+  await assert.rejects(aiRequest().post(), PermissionError);
+
+  privs = new Set();
+  assert.equal(navigation(handler({}, domainId, { _id: 0, uname: '' })), false);
+  await assert.rejects(request({ student: '91234' }, { _id: 0, uname: '' }), PermissionError);
+
+  privs = new Set([PRIV.PRIV_USER_PROFILE]);
+  stored.set(config.KEY, { students: true, allowExport: false });
+  await assert.rejects(request({ student: '', format: 'txt' }, pupil), PermissionError);
+  assert.equal((await request({ student: '' }, pupil)).body.download, undefined);
+});
+
+test('navigation and export toggles apply to every user immediately', async () => {
+  records = [record(1, { status: 2 })];
+  stored.set(config.KEY, { nav: false });
+  assert.equal(navigation(handler()), false);
+  assert.equal((await request()).body.report.total, 1);
+  stored.set(config.KEY, { nav: true, allowExport: false });
+  assert.equal(navigation(handler()), true);
+  assert.equal((await request()).body.download, undefined);
+  await assert.rejects(request({ format: 'txt' }), PermissionError);
+  assert.equal((await request({ view: 'overview' })).body.overview.csv, null);
+  await assert.rejects(request({ view: 'overview', format: 'csv' }), PermissionError);
+  stored.set(config.KEY, { allowExport: true });
+  assert.ok((await request()).body.download);
+});
+
+test('panel domain setting overrides the environment domain', () => {
+  stored.set(config.KEY, { domain: 'other-class' });
+  assert.equal(navigation(handler()), false);
+  assert.equal(navigation(handler({ domainId: 'other-class' }, 'other-class')), true);
+  stored.delete(config.KEY);
+  assert.equal(navigation(handler()), true);
+});
+
+test('control panel AI settings override environment and apply without reload', async t => {
+  const names = ['HYDRO_STUDY_REVIEW_AI_URL', 'HYDRO_STUDY_REVIEW_AI_MODEL', 'HYDRO_STUDY_REVIEW_AI_KEY', 'HYDRO_STUDY_REVIEW_AI_UIDS'];
+  const original = Object.fromEntries(names.map(name => [name, process.env[name]]));
+  t.after(() => {
+    for (const [name, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  for (const name of names) delete process.env[name];
+  const spy = t.mock.method(global, 'fetch', async () => new Response(JSON.stringify({
+    choices: [{ message: { content: JSON.stringify({ summary: '确认端点', issues: [] }) } }],
+  })));
+  privs.add(PRIV.PRIV_EDIT_SYSTEM);
+  records = [record(1, { status: 2 }), record(2)];
+  const panelKey = 'panel-secret-key';
+  await configHandler({}, {
+    nav: 'on', allowExport: 'on', aiUrl: 'https://panel.invalid/v1', aiModel: 'panel-model', aiKey: panelKey, aiUids: '99',
+  }).post();
+  assert.equal(spy.mock.callCount(), 0);
+  const h = aiRequest();
+  await h.post();
+  assert.equal(spy.mock.callCount(), 1);
+  const [url, req] = spy.mock.calls[0].arguments;
+  assert.equal(url, 'https://panel.invalid/v1/chat/completions');
+  assert.equal(req.headers.Authorization, 'Bearer ' + panelKey);
+  const body = JSON.parse(req.body);
+  assert.equal(body.model, 'panel-model');
+  assert.deepEqual(body.response_format, { type: 'json_object' });
+  assert.equal(h.response.template, 'study_review_diagnosis.html');
+  assert.doesNotMatch(JSON.stringify(h.response), new RegExp(panelKey));
+
+  await configHandler({}, { nav: 'on', allowExport: 'on', aiUids: '98', aiUrl: 'https://panel.invalid/v1', aiModel: 'panel-model' }).post();
+  await assert.rejects(aiRequest().post(), PermissionError);
+  assert.equal(spy.mock.callCount(), 1);
 });

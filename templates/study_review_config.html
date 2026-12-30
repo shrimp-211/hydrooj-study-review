@@ -1,0 +1,85 @@
+{% extends "manage_base.html" %}
+{% block manage_content %}
+{% include "study_review_style.html" %}
+<div class="sr-review">
+  <section class="section sr-panel">
+    <div class="sr-heading">
+      <h1>学情复盘配置</h1>
+      <span class="sr-muted">仅系统管理员可修改</span>
+    </div>
+    {% if saved %}<p class="sr-notice">配置已保存，立即生效。</p>{% endif %}
+    {% if errors.length %}
+      <div class="sr-notice sr-errors" role="alert">
+        <strong>保存失败，请修正以下问题：</strong>
+        <ul>{% for message in errors %}<li>{{ message }}</li>{% endfor %}</ul>
+      </div>
+    {% endif %}
+    <form method="post" action="{{ url('manage_study_review') }}" class="sr-form">
+      <h2>访问范围</h2>
+      <label>生效域 ID
+        <input class="textbox" name="domain" maxlength="64" value="{{ form.domain }}" placeholder="{{ info.defaultDomain }}" autocomplete="off">
+      </label>
+      <p class="sr-muted">插件全站加载，仅在生效域内显示导航并允许访问。留空则使用环境变量 HYDRO_STUDY_REVIEW_DOMAIN，均未设置时为 {{ info.defaultDomain }}。</p>
+
+      <label class="sr-check">
+        <input type="checkbox" name="students"{% if form.students %} checked{% endif %}>
+        允许学生查看学情复盘
+      </label>
+      <p class="sr-muted">关闭时，学生看不到导航按钮，也无法打开页面或导出。开启后，已登录学生能看到按钮和页面，但只能查看本人的提交记录，不能查询其他学生，也不能使用 AI 错因诊断。</p>
+
+      <label class="sr-check">
+        <input type="checkbox" name="nav"{% if form.nav %} checked{% endif %}>
+        在顶部导航显示「学情复盘」按钮
+      </label>
+      <p class="sr-muted">关闭后所有用户都不显示导航按钮，有权限的用户仍可通过 /study-review 打开页面。</p>
+
+      <label class="sr-check">
+        <input type="checkbox" name="allowExport"{% if form.allowExport %} checked{% endif %}>
+        允许导出 TXT / CSV
+      </label>
+      <p class="sr-muted">关闭后页面不显示导出链接，导出地址也会被拒绝。</p>
+
+      <h2>AI 错因诊断</h2>
+      <p class="sr-muted">此处填写的项会覆盖环境变量中的同名配置；全部留空则沿用环境变量。地址可填 OpenAI 兼容的基础地址或完整 /chat/completions 地址。修改后无需重启服务。</p>
+      <label>服务地址
+        <input class="textbox" name="aiUrl" maxlength="500" value="{{ form.aiUrl }}" placeholder="例如 https://api.openai.com/v1" autocomplete="off">
+      </label>
+      <label>模型名
+        <input class="textbox" name="aiModel" maxlength="120" value="{{ form.aiModel }}" placeholder="服务端实际提供的模型名" autocomplete="off">
+      </label>
+      <label>API Key
+        <input class="textbox" type="password" name="aiKey" maxlength="500" value="" autocomplete="new-password"
+          placeholder="{{ '已配置，留空保持不变' if form.keySet else '未配置（不需要鉴权时留空）' }}">
+      </label>
+      {% if form.keySet %}
+      <label class="sr-check">
+        <input type="checkbox" name="clearKey"> 清除已保存的 API Key
+      </label>
+      {% endif %}
+      <p class="sr-muted">API Key 只保存在服务端系统配置中，不会回显到页面。仅回环地址允许使用 HTTP。</p>
+      <label>教师 UID 白名单
+        <input class="textbox" name="aiUids" maxlength="500" value="{{ form.aiUids }}" placeholder="留空表示不限制，多个 UID 用英文逗号分隔" autocomplete="off">
+      </label>
+      <button type="submit" class="primary button">保存配置</button>
+    </form>
+  </section>
+
+  <section class="section sr-panel">
+    <h2>当前状态</h2>
+    <ul class="sr-status">
+      <li><strong>生效域</strong><span>{{ info.domain }}</span></li>
+      <li><strong>学生访问</strong><span>{{ '已允许（仅本人记录）' if form.students else '已关闭' }}</span></li>
+      <li><strong>导航按钮</strong><span>{{ '显示' if form.nav else '已隐藏' }}</span></li>
+      <li><strong>导出</strong><span>{{ '允许' if form.allowExport else '已禁用' }}</span></li>
+      <li><strong>AI 诊断</strong>
+        {% if info.ai %}
+          <span>已配置 · {{ info.ai.host }} · {{ info.ai.model }} · 可用 UID：{{ info.ai.whitelist }}</span>
+        {% else %}
+          <span>未配置（面板和环境变量均缺少地址或模型名）</span>
+        {% endif %}
+      </li>
+    </ul>
+    <p class="sr-muted">状态为最近一次保存的配置；保存后刷新页面查看。</p>
+  </section>
+</div>
+{% endblock %}

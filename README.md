@@ -13,15 +13,32 @@
 - **模型推断**包含可能的错因、触发条件、验证方法、版本差异、给学生的提示和教师追问。最多列出三项。插件核对模型给出的短片段，原行匹配就采用该行，错位时只有唯一匹配才能更正。找不到可靠位置会显示“未定位”。片段匹配无法证明推断正确。
 - **候选反例**由模型手推，未实际运行。没有文字题面、题面被截短或目标为 CE 时不展示反例。请先核对题意和预期输出，再用于讲评。
 
+### 控制面板配置
+
+系统管理员可在 **控制面板 → 学情复盘配置**（`/manage/study-review`）修改插件设置，保存后立即生效，无需重启服务。配置存放在 Hydro 系统配置集合中；页面只显示 API Key 是否已配置，不会回显密钥。配置项：
+
+| 配置项 | 说明 |
+| --- | --- |
+| 生效域 ID | 插件只在指定域内显示导航并允许访问。留空时使用环境变量 `HYDRO_STUDY_REVIEW_DOMAIN`，均未设置时为 `demo`。 |
+| 允许学生查看学情复盘 | 默认关闭。关闭时学生看不到导航按钮，也无法打开页面或导出。开启后，已登录学生能看到按钮和页面，但只能查看本人的提交记录，学生字段固定为本人 UID，不能查询其他学生，也不能使用 AI 错因诊断。 |
+| 在顶部导航显示「学情复盘」按钮 | 默认开启。关闭后所有用户都不显示导航按钮，有权限的用户仍可通过 `/study-review` 打开页面。 |
+| 允许导出 TXT / CSV | 默认开启。关闭后页面不显示导出链接，带 `format` 参数的导出请求也会被拒绝。 |
+| AI 服务地址、模型名、API Key、教师 UID 白名单 | 填写后逐项覆盖环境变量中的同名配置，留空则沿用环境变量。清空 API Key 需勾选“清除已保存的 API Key”。 |
+
+分类说明：
+- **教师**指同时具备 `PERM_VIEW_PROBLEM`、`PERM_VIEW_RECORD`、`PERM_READ_RECORD_CODE` 的用户；**学生**指不满足教师权限、但已登录且具备 `PERM_VIEW_PROBLEM` 的本域用户。白名单不能绕过域权限。
+
 ### 配置模型
 
-在 **Hydro Web 进程**的环境中设置参数，重启 Web 服务。使用标准 OpenAI Chat Completions 非流式接口（`POST /chat/completions`）：请求发送 `model`、`messages`、`max_completion_tokens`、`stream: false` 和 `response_format: {"type":"json_object"}`，并以 `Authorization: Bearer` 鉴权；从 `choices[0].message.content` 读取 JSON 文本。服务必须支持 JSON 输出模式。
+使用标准 OpenAI Chat Completions 非流式接口（`POST /chat/completions`）：请求发送 `model`、`messages`、`max_completion_tokens`、`stream: false` 和 `response_format: {"type":"json_object"}`，并以 `Authorization: Bearer` 鉴权；从 `choices[0].message.content` 读取 JSON 文本。服务必须支持 JSON 输出模式。
+
+可在控制面板填写 AI 配置（推荐），也可以在 **Hydro Web 进程**的环境中设置以下参数并重启 Web 服务。面板中已填写的项优先于环境变量。
 
 | 环境变量 | 配置 |
 | --- | --- |
 | `HYDRO_STUDY_REVIEW_AI_URL` | 模型服务的基础地址或完整 POST 地址，例如 `https://api.openai.com/v1` 或 `https://model.example.org/v1/chat/completions`。未以 `/chat/completions` 结尾时自动拼接该路径。仅回环地址允许 HTTP。不接受 URL 中的账号、密码、查询串、片段或重定向。 |
 | `HYDRO_STUDY_REVIEW_AI_MODEL` | 服务端实际提供的模型名。缺少地址或模型名就关闭 AI。 |
-| `HYDRO_STUDY_REVIEW_AI_KEY` | 服务需要鉴权时设置。插件将其作为 Bearer 凭据发送。只放在服务端的私密环境配置中。 |
+| `HYDRO_STUDY_REVIEW_AI_KEY` | 服务需要鉴权时设置。插件将其作为 Bearer 凭据发送。只放在服务端的私密配置中。 |
 | `HYDRO_STUDY_REVIEW_AI_UIDS` | 可选的教师 UID 白名单，以英文逗号分隔。未设置时沿用插件权限，显式为空时无人可用。白名单不能绕过域权限。 |
 
 例如，若同一台机器上已有兼容的本地推理服务，可按实际路径、模型名和教师 UID 调整以下配置。使用容器时，回环地址指向 Web 容器自身。
@@ -63,7 +80,9 @@ export HYDRO_STUDY_REVIEW_AI_UIDS='12,34'
 
 ## 权限与数据
 
-导航、页面、AI 诊断和导出都要求域内同时具备 `PERM_VIEW_PROBLEM`、`PERM_VIEW_RECORD`、`PERM_READ_RECORD_CODE`。通过后查看代码的权限不足以访问。仅给确有教学需要的教师授权。
+导航、页面、AI 诊断和导出默认要求域内同时具备 `PERM_VIEW_PROBLEM`、`PERM_VIEW_RECORD`、`PERM_READ_RECORD_CODE`。通过后查看代码的权限不足以访问。仅给确有教学需要的教师授权。
+
+在控制面板开启“允许学生查看学情复盘”后，已登录且具备 `PERM_VIEW_PROBLEM` 的学生也能看到导航按钮和页面，但只能查看本人的提交记录，不能查询其他学生，也不能使用 AI 错因诊断；导出仍受“允许导出”开关和其自身权限约束。未开启时，学生看不到导航按钮，直接访问页面或导出也会被拒绝。控制面板配置页本身仅限具备系统管理权限（`PRIV_EDIT_SYSTEM`）的用户访问。
 
 活动另查对应的比赛或作业查看权限、分组范围、榜单与他人记录可见性。分组例外分别使用 `PERM_VIEW_HIDDEN_CONTEST`、`PERM_VIEW_HIDDEN_HOMEWORK`。隐藏题仍由 Hydro 的题目权限决定。
 
@@ -94,7 +113,7 @@ hydrooj addon add "$addon"
 hydrooj addon list
 ```
 
-**域配置**默认为 `demo`。如需更换，在 Hydro Web 进程环境中设置 `HYDRO_STUDY_REVIEW_DOMAIN` 为单个域 ID。显式设为空值会关闭入口。若旧版手改过 `DOMAIN`，请在更新前把原值转移到环境变量。
+**域配置**默认由环境变量 `HYDRO_STUDY_REVIEW_DOMAIN` 指定（未设置时为 `demo`），也可在控制面板「学情复盘配置」中填写“生效域 ID”，面板值优先于环境变量。显式将环境变量设为空值且面板留空会关闭入口。若旧版手改过 `DOMAIN`，请在更新前把原值转移到环境变量或控制面板。
 
 **更新**前备份旧目录并记录当前版本。Git 安装在确认工作区干净后执行 `git -C "$addon" fetch origin`，首次切换本版本执行 `git -C "$addon" switch study-review-1.2`，已在该分支时执行 `git -C "$addon" pull --ff-only`。离线安装可将新包解压至空目录，核对内容后替换原路径，保留旧目录备份。原路径已注册时无需再次添加。
 
@@ -110,5 +129,6 @@ hydrooj addon list
 2. 用已知的 `CE → WA → AC`、`WA → ?`、`AC → WA` 记录核对状态、日期、测试点和改动行号。
 3. 选择同一天作为起止日期，前后翻页，点进单题并返回。新增一次提交后，从原页面导出 TXT，对照原样本。
 4. 仅在测试域用模拟代码试查 AI 诊断，核对目标版本、对照、题面缺失、行号匹配和模型服务不可用时的提示。
+5. 以系统管理员打开控制面板「学情复盘配置」，依次切换学生访问、导航按钮和导出开关，确认学生与教师的可见性和页面行为符合预期。
 
 卸载时以原账号执行 `hydrooj addon remove "$HOME/.hydro/addons/hydrooj-study-review"`，再重启 Web 服务。无需回滚数据库。
