@@ -65,6 +65,133 @@ function describe(c) {
   };
 }
 
+function testSummary(record, status) {
+  return !['?', 'CE'].includes(status)
+    && Number.isSafeInteger(record.testTotal) && record.testTotal > 0
+    && Number.isSafeInteger(record.testPassed) && record.testPassed >= 0 && record.testPassed <= record.testTotal
+    ? { passed: record.testPassed, total: record.testTotal } : undefined;
+}
+
+function submissionItem(id, entry, extra = {}) {
+  const { record, status, problem } = entry;
+  return {
+    id: 'r' + id, kind: 'submission',
+    title: problem?.title, tags: Array.isArray(problem?.tag) ? problem.tag : [],
+    verdict: status,
+    score: status !== '?' && status !== 'CE' && Number.isFinite(record.score) ? record.score : undefined,
+    tests: testSummary(record, status),
+    source: typeof record.code === 'string' ? record.code : '',
+    firstError: status === 'CE' ? ai.compilerExcerpt(record) : undefined,
+    sequence: extra.sequence || '',
+  };
+}
+
+function summaryItem(report) {
+  const pending = report.groups.filter(g => g.outcome === 'pending').slice(0, 5)
+    .map(g => (g.pid + ' ' + g.preview).slice(0, 100));
+  return {
+    id: 'summary', kind: 'summary', pending: report.pending, count: report.groups.length,
+    context: pending.length ? '待复盘：' + pending.join('；') : report.next,
+  };
+}
+
+function focusItem(id, f) {
+  return { id, kind: 'focus', name: f.name, pending: f.pending, problems: f.problems, count: f.count };
+}
+
+function topicItem(id, t) {
+  return {
+    id, kind: 'topic', name: t.name, status: t.label,
+    pending: t.pending, total: t.total, solved: t.solved,
+    examples: t.examples.slice(0, 3).map(e => e.pid + ' ' + e.status).join('、'),
+  };
+}
+
+function usableSource(record) {
+  return typeof record.code === 'string' && !!record.code.trim();
+}
+
+// Automatic AI diagnostic text is batched into one request per page render and
+// cached by model and content. Any failure leaves the local rule text in place.
+async function attachDetailBriefs(handler, c, settings, entries, report) {
+  if (!c.autoAi || !settings || !report.groups.length) return;
+  const limit = c.autoLimit;
+  const byId = new Map(entries.map(e => [String(e.record._id), e]));
+  const items = [summaryItem(report)];
+  const rowRefs = new Map(), focusRefs = [], topicRefs = [];
+  const addSubmission = (g, row) => {
+    if (items.length >= limit || rowRefs.has('r' + row.id)) return;
+    const entry = byId.get(row.id);
+    if (!entry || !usableSource(entry.record)) return;
+    items.push(submissionItem(row.id, entry, { sequence: g.preview }));
+    rowRefs.set('r' + row.id, row);
+  };
+  for (const g of report.groups) {
+    if (g.outcome !== 'pending') continue;
+    for (let i = g.rows.length - 1; i >= 0; i--) {
+      if (!['AC', '?'].includes(g.rows[i].status)) { addSubmission(g, g.rows[i]); break; }
+    }
+  }
+  for (const g of report.groups) {
+    for (let i = g.rows.length - 1; i >= 0 && items.length < limit; i--) {
+      if (!['AC', '?'].includes(g.rows[i].status)) addSubmission(g, g.rows[i]);
+    }
+  }
+  for (const f of report.focus) {
+    if (items.length >= limit) break;
+    const id = 'f' + focusRefs.length;
+    items.push(focusItem(id, f));
+    focusRefs.push([id, f]);
+  }
+  for (const t of report.topics) {
+    if (items.length >= limit) break;
+    const id = 't' + topicRefs.length;
+    items.push(topicItem(id, t));
+    topicRefs.push([id, t]);
+  }
+  const found = await ai.briefs(settings, handler.user._id, items, { cacheMinutes: c.cacheMinutes });
+  for (const [id, row] of rowRefs) if (found[id]) row.aiBrief = found[id];
+  for (const g of report.groups) {
+    const lastFailed = [...g.rows].reverse().find(r => !['AC', '?'].includes(r.status));
+    if (lastFailed?.aiBrief) g.aiBrief = lastFailed.aiBrief;
+  }
+  for (const [id, f] of focusRefs) if (found[id]) f.aiBrief = found[id];
+  for (const [id, t] of topicRefs) if (found[id]) t.aiBrief = found[id];
+  if (found.summary) report.aiSummary = found.summary;
+}
+
+async function attachOverviewBriefs(handler, c, settings, entries, report, view) {
+  const o = view.overview;
+  if (!c.autoAi || !settings || !o.rows.length) return;
+  const limit = c.autoLimit;
+  const items = [summaryItem(report)];
+  const problems = new Map(entries.map(e => [String(e.problem.docId), e.problem]));
+  const selected = o.rows.filter(r => r.outcome === 'pending' && r.example).slice(0, Math.max(0, limit - items.length));
+  const records = selected.length ? await RecordModel.getMulti(handler.domain._id,
+    { _id: { $in: selected.map(r => new ObjectId(r.example)) } }, { maxTimeMS: 5000 })
+    .sort('_id', -1).limit(selected.length).project(projection).toArray() : [];
+  const byId = new Map(records.map(r => [String(r._id), r]));
+  const rowRefs = new Map(), topicRefs = [];
+  for (const row of selected) {
+    const record = byId.get(String(row.example));
+    if (!record || !usableSource(record)) continue;
+    const item = submissionItem(row.example, { record, problem: problems.get(String(row.docId)), status: row.latest },
+      { sequence: row.preview });
+    items.push(item);
+    rowRefs.set(item.id, row);
+  }
+  for (const t of o.summary.topics || []) {
+    if (items.length >= limit) break;
+    const id = 't' + topicRefs.length;
+    items.push(topicItem(id, t));
+    topicRefs.push([id, t]);
+  }
+  const found = await ai.briefs(settings, handler.user._id, items, { cacheMinutes: c.cacheMinutes });
+  for (const [id, row] of rowRefs) if (found[id]) row.aiBrief = found[id];
+  for (const [id, t] of topicRefs) if (found[id]) t.aiBrief = found[id];
+  if (found.summary) o.summary.aiSummary = found.summary;
+}
+
 async function activity(handler, domainId, tid) {
   if (!tid) return null;
   const doc = await ContestModel.get(domainId, new ObjectId(tid));
@@ -181,16 +308,23 @@ class StudyReviewHandler extends Handler {
 
     const base = { ...fields, student: target._id };
     const view = { ...fields, uid: target._id, uname: target.uname, scope: task?.title || '普通练习', selfOnly };
-    if (settings && !selfOnly) view.ai = { host: settings.host, model: settings.model, maxCode: ai.MAX_CODE, maxLines: ai.MAX_LINES };
+    if (settings && !selfOnly) {
+      view.ai = { host: settings.host, model: settings.model, maxCode: ai.MAX_CODE, maxLines: ai.MAX_LINES };
+      view.autoCompare = c.autoCompare;
+    }
     if (overview) {
       view.overview = overviewPage(report, entries, base, options, truncated);
       if (!c.allowExport) view.overview.csv = null;
       view.detail = base;
+      if (settings && !selfOnly) await attachOverviewBriefs(this, c, settings, entries, report, view);
       this.response.body = view;
       return;
     }
     const latest = focus ? { ...base, focus, span, state, part } : base;
-    if (settings && !selfOnly) ai.offerComparisons(report, entries);
+    if (settings && !selfOnly) {
+      ai.offerComparisons(report, entries);
+      await attachDetailBriefs(this, c, settings, entries, report);
+    }
     view.report = report;
     view.latest = latest;
     view.summaryLink = { ...base, view: 'overview' };
@@ -230,7 +364,7 @@ class StudyReviewHandler extends Handler {
     const { problem } = target;
     // Don't resolve references across domains or read attachments.
     const statements = await ProblemModel.getStatements(problem, false);
-    const result = await ai.diagnose(settings, this.user._id, target, ref, statements);
+    const result = await ai.diagnose(settings, this.user._id, target, ref, statements, undefined, { cacheMinutes: c.cacheMinutes });
     this.response.template = 'study_review_diagnosis.html';
     this.response.body = {
       ...result, aiModelName: settings.model, pid: problem.pid || String(problem.docId), title: problem.title,
@@ -245,7 +379,10 @@ class StudyReviewConfigHandler extends Handler {
     this.checkPriv(PRIV.PRIV_EDIT_SYSTEM);
     const c = storedConfig();
     this.response.template = 'study_review_config.html';
-    this.response.body = { form: config.toForm(c), errors: [], saved: this.args?.saved === '1', info: describe(c) };
+    this.response.body = {
+      form: config.toForm(c), status: config.toForm(c), errors: [], saved: this.args?.saved === '1',
+      info: describe(c), maxAutoLimit: config.MAX_AUTO_LIMIT,
+    };
   }
 
   async post() {
@@ -254,7 +391,10 @@ class StudyReviewConfigHandler extends Handler {
     const result = config.fromForm(this.request.body, previous);
     if (result.errors.length) {
       this.response.template = 'study_review_config.html';
-      this.response.body = { form: result.form, errors: result.errors, saved: false, info: describe(previous) };
+      this.response.body = {
+        form: result.form, status: config.toForm(previous), errors: result.errors, saved: false,
+        info: describe(previous), maxAutoLimit: config.MAX_AUTO_LIMIT,
+      };
       return;
     }
     await SystemModel.set(config.KEY, result.value);

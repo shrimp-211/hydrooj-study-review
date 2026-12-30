@@ -8,7 +8,12 @@
         <span class="sr-badge{% if t.pending %} sr-pending{% elif t.solved %} sr-passed{% endif %}">{{ t.label }}</span>
         <span class="sr-seq">{{ t.total }} 题 · 最新通过 {{ t.solved }} · 待复盘 {{ t.pending }}{% if t.unknown %} · 暂无结果 {{ t.unknown }}{% endif %}</span>
       </summary>
-      <p>{{ t.action }}</p>
+      {% if t.aiBrief %}
+        {% if t.aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ t.aiBrief.finding }}</p>{% endif %}
+        {% if t.aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ t.aiBrief.advice }}</p>{% endif %}
+      {% else %}
+        <p>{{ t.action }}</p>
+      {% endif %}
       {% if t.exercise %}
         <p><strong>复测</strong>　{{ t.exercise.question }}</p>
         <details class="sr-answer">

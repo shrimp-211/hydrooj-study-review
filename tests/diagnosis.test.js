@@ -2,7 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { settings, resolve, diagnose, offerComparisons, eligible, MAX_CODE, MAX_LINES } = require('../diagnosis');
+const {
+  settings, resolve, diagnose, briefs, clearBriefCache, offerComparisons, eligible, MAX_CODE, MAX_LINES, BRIEF_SOURCE,
+} = require('../diagnosis');
 const { analyze } = require('../review');
 
 const env = {
@@ -160,4 +162,80 @@ test('pair comparison exposes bounded factual line ranges, including insertion a
   assert.equal(equal.changes.identical, true);
   assert.equal(equal.answer.comparison, '');
   assert.equal(equal.earlier, false);
+});
+
+test('batched briefs truncate evidence, filter echoed code and cache by content', async () => {
+  clearBriefCache();
+  const calls = [];
+  const send = async (url, req) => {
+    assert.equal(url, config.url);
+    assert.equal(req.headers.Authorization, 'Bearer not-a-real-key');
+    const body = JSON.parse(req.body);
+    calls.push(body);
+    const data = JSON.parse(body.messages[1].content);
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items: data.items.map(i => ({
+      id: i.id,
+      finding: i.id === 'r1' ? 'int main(){return 0;}' : '判断 ' + i.id,
+      advice: '建议 ' + i.id,
+      extra: 'ignored',
+    })) }) } }] }));
+  };
+  const long = 'int main(){\n' + 'a'.repeat(BRIEF_SOURCE + 50) + ' // pupil@example.org\n}';
+  const items = [
+    { id: 'r1', kind: 'submission', title: '求和', tags: ['模拟'], verdict: 'WA', tests: { passed: 1, total: 3 }, source: 'int main(){return 0;}' },
+    { id: 'r2', kind: 'submission', title: '排序', verdict: 'CE', source: long, firstError: 'error: expected ;' },
+    { id: 'summary', kind: 'summary', pending: 1, context: '待复盘：P1 WA' },
+  ];
+  const first = await briefs(config, 41, items, { send });
+  assert.equal(calls.length, 1);
+  const payload = calls[0];
+  assert.equal(payload.stream, false);
+  assert.equal(payload.max_completion_tokens, 1024);
+  assert.deepEqual(payload.response_format, { type: 'json_object' });
+  assert.match(payload.messages[0].content, /JSON/);
+  const sent = JSON.parse(payload.messages[1].content).items;
+  assert.equal(sent.length, 3);
+  assert.equal(sent[1].source.length, BRIEF_SOURCE);
+  assert.equal(sent[1].sourceTruncated, true);
+  assert.equal(sent[1].firstError, 'error: expected ;');
+  assert.doesNotMatch(payload.messages[1].content, /pupil@example/);
+  assert.deepEqual(first.r1, { finding: '', advice: '建议 r1' });
+  assert.deepEqual(first.r2, { finding: '判断 r2', advice: '建议 r2' });
+  assert.deepEqual(first.summary, { finding: '判断 summary', advice: '建议 summary' });
+
+  // Repeated content is served from cache; only new items are sent.
+  const again = await briefs(config, 41, items, { send });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(again.r2, first.r2);
+  const extra = await briefs(config, 41, [...items, { id: 't0', kind: 'topic', name: '排序', pending: 1 }], { send });
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.parse(calls[1].messages[1].content).items.length, 1);
+  assert.equal(extra.t0.finding, '判断 t0');
+
+  // Cache can be disabled; failures and empty input fall back quietly.
+  await briefs(config, 41, items, { cacheMinutes: 0, send });
+  assert.equal(calls.length, 3);
+  const failing = await briefs(config, 42, [{ id: 'x', kind: 'topic', name: '新' }], { send: async () => new Response('bad', { status: 500 }) });
+  assert.deepEqual(failing, {});
+  assert.deepEqual(await briefs(config, 43, 'not-an-array', { send }), {});
+  clearBriefCache();
+});
+
+test('deep diagnosis reuses cached results for identical evidence and can be disabled', async () => {
+  clearBriefCache();
+  const calls = [];
+  const send = async (url, req) => {
+    calls.push(req.body);
+    return reply();
+  };
+  const first = await diagnose(config, 46, target, ac, statements, send);
+  assert.equal(calls.length, 1);
+  const second = await diagnose(config, 46, target, ac, statements, send);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(second, first);
+  await diagnose(config, 46, target, null, statements, send);
+  assert.equal(calls.length, 2);
+  await diagnose(config, 47, target, ac, statements, send, { cacheMinutes: 0 });
+  assert.equal(calls.length, 3);
+  clearBriefCache();
 });

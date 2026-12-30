@@ -5,12 +5,18 @@ const ai = require('./diagnosis');
 const KEY = 'hydrooj-study-review';
 const DOMAIN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const UIDS = /^\d+(\s*,\s*\d+)*$/;
+const MAX_AUTO_LIMIT = ai.MAX_BRIEF_ITEMS;
+const MAX_CACHE_MINUTES = 1440;
 
 const DEFAULTS = Object.freeze({
   domain: '',
   students: false,
   nav: true,
   allowExport: true,
+  autoAi: true,
+  autoLimit: 6,
+  cacheMinutes: 30,
+  autoCompare: true,
   ai: Object.freeze({ url: '', model: '', key: '', uids: '' }),
 });
 
@@ -18,16 +24,27 @@ function text(value, max) {
   return typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, max) : '';
 }
 
+function integer(value, min, max) {
+  const n = typeof value === 'string' ? Number(value.trim()) : value;
+  return Number.isInteger(n) && n >= min && n <= max ? n : NaN;
+}
+
 const checked = value => value === true || value === 'on' || value === '1' || value === 'true';
 
 function normalize(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const a = src.ai && typeof src.ai === 'object' ? src.ai : {};
+  const autoLimit = integer(src.autoLimit, 1, MAX_AUTO_LIMIT);
+  const cacheMinutes = integer(src.cacheMinutes, 0, MAX_CACHE_MINUTES);
   return {
     domain: text(src.domain, 64).toLowerCase(),
     students: src.students === true,
     nav: src.nav !== false,
     allowExport: src.allowExport !== false,
+    autoAi: src.autoAi !== false,
+    autoLimit: Number.isInteger(autoLimit) ? autoLimit : DEFAULTS.autoLimit,
+    cacheMinutes: Number.isInteger(cacheMinutes) ? cacheMinutes : DEFAULTS.cacheMinutes,
+    autoCompare: src.autoCompare !== false,
     ai: {
       url: text(a.url, 500),
       model: text(a.model, 120),
@@ -41,6 +58,7 @@ function toForm(raw) {
   const c = normalize(raw);
   return {
     domain: c.domain, students: c.students, nav: c.nav, allowExport: c.allowExport,
+    autoAi: c.autoAi, autoLimit: c.autoLimit, cacheMinutes: c.cacheMinutes, autoCompare: c.autoCompare,
     aiUrl: c.ai.url, aiModel: c.ai.model, aiUids: c.ai.uids, keySet: !!c.ai.key,
   };
 }
@@ -55,7 +73,15 @@ function fromForm(body, previous) {
     students: checked(src.students),
     nav: checked(src.nav),
     allowExport: checked(src.allowExport),
+    autoAi: checked(src.autoAi),
+    autoLimit: text(src.autoLimit, 6) || String(DEFAULTS.autoLimit),
+    cacheMinutes: text(src.cacheMinutes, 6) || String(DEFAULTS.cacheMinutes),
+    autoCompare: checked(src.autoCompare),
   };
+  const autoLimit = integer(form.autoLimit, 1, MAX_AUTO_LIMIT);
+  if (!Number.isInteger(autoLimit)) errors.push('每次页面自动诊断的条目上限须为 1 到 ' + MAX_AUTO_LIMIT + ' 的整数。');
+  const cacheMinutes = integer(form.cacheMinutes, 0, MAX_CACHE_MINUTES);
+  if (!Number.isInteger(cacheMinutes)) errors.push('AI 结果缓存时长须为 0 到 ' + MAX_CACHE_MINUTES + ' 的整数分钟。');
   const aiUrl = text(src.aiUrl, 500);
   const aiModel = text(src.aiModel, 120);
   const aiUids = text(src.aiUids, 500);
@@ -73,9 +99,12 @@ function fromForm(body, previous) {
   else if (entered) key = entered;
   if (errors.length && entered) errors.push('出于安全考虑，API Key 不会回显，请修正以上问题后重新填写。');
   const value = {
-    ...form, ai: { url: aiUrl, model: aiModel, key, uids: aiUids },
+    ...form,
+    autoLimit: Number.isInteger(autoLimit) ? autoLimit : DEFAULTS.autoLimit,
+    cacheMinutes: Number.isInteger(cacheMinutes) ? cacheMinutes : DEFAULTS.cacheMinutes,
+    ai: { url: aiUrl, model: aiModel, key, uids: aiUids },
   };
   return { value, errors, form: { ...form, aiUrl, aiModel, aiUids, keySet: !!prev.ai.key } };
 }
 
-module.exports = { KEY, DEFAULTS, normalize, toForm, fromForm };
+module.exports = { KEY, DEFAULTS, MAX_AUTO_LIMIT, normalize, toForm, fromForm };

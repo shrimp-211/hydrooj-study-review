@@ -94,7 +94,7 @@
         {% if fromOverview %}<p class="sr-muted">仅显示总览固定区间内的本题提交。此处结论按当前页计算。</p>{% endif %}
         <p class="sr-muted">待复盘的题排在前面。展开看提交过程，点击评测结果查看原提交。? 表示评测中、系统错误等未计成败的状态。</p>
         {% if ai %}
-          <p class="sr-muted">在错误提交下展开 AI 错因诊断。仅支持可读取且不超过 {{ ai.maxCode }} 个字符单元、{{ ai.maxLines }} 行的源码。</p>
+          <p class="sr-muted">在错误提交下展开 AI 错因诊断。页面中的 AI 判断与建议由模型批量生成并缓存，仅供参考；未生成时显示本地规则文案。仅支持可读取且不超过 {{ ai.maxCode }} 个字符单元、{{ ai.maxLines }} 行的源码。</p>
         {% elif report.focus.length and not selfOnly %}
           <p class="sr-muted">当前账号未启用 AI 错因诊断。下方为本地规则分析。</p>
         {% endif %}
@@ -117,8 +117,15 @@
                   {% if row.tests != '—' %}<span>测试点 {{ row.tests }}</span>{% endif %}
                 </div>
                 <p class="sr-muted">{{ row.change }}{% if row.features %} · {{ row.features }}{% endif %}</p>
-                {% if row.feedback %}<p>{{ row.feedback }}</p>{% endif %}
-                {% if row.direction %}<p>排查方向 · {{ row.direction }}{% if row.clue %}。{{ row.clue }}{% endif %}</p>{% endif %}
+                {% if row.aiBrief %}
+                  {% if row.aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ row.aiBrief.finding }}</p>{% endif %}
+                  {% if row.aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ row.aiBrief.advice }}</p>{% endif %}
+                  {% if row.feedback %}<p class="sr-muted">{{ row.feedback }}</p>{% endif %}
+                  {% if row.clue %}<p class="sr-muted">{{ row.clue }}</p>{% endif %}
+                {% else %}
+                  {% if row.feedback %}<p>{{ row.feedback }}</p>{% endif %}
+                  {% if row.direction %}<p>排查方向 · {{ row.direction }}{% if row.clue %}。{{ row.clue }}{% endif %}</p>{% endif %}
+                {% endif %}
                 {% if ai and row.diagnosable %}
                   <details class="sr-ai">
                     <summary>AI 错因诊断</summary>
@@ -132,7 +139,7 @@
                       <p>本次将向 <strong>{{ ai.host }}</strong> 的 {{ ai.model }} 发送题名、文字题面节选、题目标签、本次源码、评测统计及首条编译错误（如有）。</p>
                       {% if row.comparison %}
                         <label class="sr-compare">
-                          <input type="checkbox" name="compare" value="{{ row.comparison.id }}">
+                          <input type="checkbox" name="compare" value="{{ row.comparison.id }}"{% if autoCompare %} checked{% endif %}>
                           <span>附带 {{ row.comparison.date }} 的 {{ row.comparison.status }} 版本作对照（含源码）</span>
                         </label>
                       {% endif %}
@@ -151,7 +158,12 @@
       <aside>
         <section class="section sr-panel">
           <h2 id="sr-practice">下一步练什么</h2>
-          <p class="sr-muted">{{ report.next }}</p>
+          {% if report.aiSummary %}
+            {% if report.aiSummary.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ report.aiSummary.finding }}</p>{% endif %}
+            {% if report.aiSummary.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ report.aiSummary.advice }}</p>{% endif %}
+          {% else %}
+            <p class="sr-muted">{{ report.next }}</p>
+          {% endif %}
           {% for item in report.focus %}
           <details class="sr-item"{% if loop.first %} open{% endif %}>
             <summary>
@@ -159,8 +171,13 @@
               {% if item.pending %}<span class="sr-badge sr-pending">{{ item.pending }} 题待复盘</span>{% endif %}
               <span class="sr-seq">{{ item.problems }} 题 · {{ item.count }} 次提交</span>
             </summary>
-            <p><strong>练习</strong>　{{ item.tip }}</p>
-            <p><strong>验收</strong>　{{ item.check }}</p>
+            {% if item.aiBrief %}
+              {% if item.aiBrief.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ item.aiBrief.finding }}</p>{% endif %}
+              {% if item.aiBrief.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ item.aiBrief.advice }}</p>{% endif %}
+            {% else %}
+              <p><strong>练习</strong>　{{ item.tip }}</p>
+              <p><strong>验收</strong>　{{ item.check }}</p>
+            {% endif %}
             <a class="sr-link" href="{{ url('record_detail', rid=item.example) }}">查看示例提交</a>
           </details>
           {% endfor %}

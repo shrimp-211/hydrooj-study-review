@@ -20,6 +20,10 @@
       <div class="sr-pending"><span>待复盘</span><strong>{{ stats.pending }}</strong></div>
     </div>
     <p>{{ stats.recovered }} 题曾从错误改到通过，{{ stats.regressed }} 题通过后再次出错且仍未改对。{{ stats.unjudged }} 题暂无有效结果。</p>
+    {% if stats.aiSummary %}
+      {% if stats.aiSummary.finding %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 判断</span> {{ stats.aiSummary.finding }}</p>{% endif %}
+      {% if stats.aiSummary.advice %}<p class="sr-ai-text"><span class="sr-ai-tag">AI 建议</span> {{ stats.aiSummary.advice }}</p>{% endif %}
+    {% endif %}
     <p class="sr-muted">{{ stats.start }} 至 {{ stats.end }} · 同题跨页合并。{{ stats.unknown }} 条评测中或异常记录标为 ?，不计入连续错误次数。</p>
     <nav class="sr-actions sr-jump" aria-label="总览内容">
       <a class="sr-link" href="#sr-list">题目清单</a>
@@ -55,6 +59,28 @@
             {% if g.date %}<time>{{ g.date }}</time>{% endif %}
           </div>
           {% include "study_review_plan.html" %}
+          {% if ai and g.outcome == 'pending' and g.example %}
+            <details class="sr-ai">
+              <summary>AI 错因诊断</summary>
+              <form method="post" action="{{ url('study_review') }}" target="_blank" rel="noopener">
+                <input type="hidden" name="student" value="{{ uid }}">
+                <input type="hidden" name="tid" value="{{ tid }}">
+                <input type="hidden" name="pid" value="{{ g.docId }}">
+                <input type="hidden" name="from" value="{{ from }}">
+                <input type="hidden" name="to" value="{{ to }}">
+                <input type="hidden" name="rid" value="{{ g.example }}">
+                <p>本次将向 <strong>{{ ai.host }}</strong> 的 {{ ai.model }} 发送题名、文字题面节选、题目标签、最近一次失败提交的源码、评测统计及首条编译错误（如有）。</p>
+                {% if g.baseline %}
+                  <label class="sr-compare">
+                    <input type="checkbox" name="compare" value="{{ g.baseline }}"{% if autoCompare %} checked{% endif %}>
+                    <span>附带{{ '上次 AC' if g.regressed else '改前' }}版本作对照（含源码）</span>
+                  </label>
+                {% endif %}
+                <p class="sr-muted">提交前请确认有权发送，检查源码和题面是否含个人信息。模型调用可能产生费用，结果在新标签页打开。</p>
+                <button class="primary button" type="submit" name="consent" value="send">确认发送并诊断</button>
+              </form>
+            </details>
+          {% endif %}
           <a class="sr-link" href="{{ url('study_review', query=g.detail) }}#sr-history">{{ '查看改动与 AI 诊断' if ai and (g.streak or g.corrections) else '查看改动与测试点' }} →</a>
         </article>
       {% else %}

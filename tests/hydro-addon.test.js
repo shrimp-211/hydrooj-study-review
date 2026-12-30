@@ -108,6 +108,7 @@ try {
   loader.mock.restore();
 }
 const config = require('../config');
+const { clearBriefCache } = require('../diagnosis');
 
 function record(n, extra = {}) {
   return {
@@ -144,6 +145,7 @@ beforeEach(() => {
   records = [];
   groups = [];
   stored.clear();
+  clearBriefCache();
   permissions = new Set(perms.slice(0, 5));
   privs = new Set([PRIV.PRIV_USER_PROFILE]);
   task = { rule: 'acm', done: true, docId: new ObjectId(tid), title: '比赛' };
@@ -428,6 +430,7 @@ function configureModel(t) {
 
 test('AI uses teacher consent and same-origin POST, never GET, exports or unauthorized lookups', async t => {
   const spy = configureModel(t);
+  stored.set(config.KEY, { autoAi: false });
   records = [record(1, { status: 2 }), record(2)];
   const { body } = await request();
   assert.equal(body.ai.host, 'inference.invalid');
@@ -497,10 +500,14 @@ test('control panel registers a dedicated page protected by system privilege', a
   await page.get();
   assert.equal(page.response.template, 'study_review_config.html');
   assert.deepEqual(page.response.body.form, {
-    domain: '', students: false, nav: true, allowExport: true, aiUrl: '', aiModel: '', aiUids: '', keySet: false,
+    domain: '', students: false, nav: true, allowExport: true,
+    autoAi: true, autoLimit: 6, cacheMinutes: 30, autoCompare: true,
+    aiUrl: '', aiModel: '', aiUids: '', keySet: false,
   });
+  assert.equal(page.response.body.maxAutoLimit, 12);
   assert.deepEqual(page.response.body.errors, []);
   assert.equal(page.response.body.saved, false);
+  assert.equal(page.response.body.status.nav, true);
   assert.equal(page.response.body.info.domain, domainId);
   assert.equal(page.response.body.info.defaultDomain, domainId);
   assert.equal(page.response.body.info.ai, null);
@@ -521,6 +528,7 @@ test('control panel saves sanitized settings, validates input and never echoes t
   assert.equal(h.response.redirect, '/manage_study_review?saved=1');
   assert.deepEqual(stored.get(config.KEY), {
     domain: 'class-two', students: true, nav: true, allowExport: true,
+    autoAi: false, autoLimit: 6, cacheMinutes: 30, autoCompare: false,
     ai: { url: 'https://api.openai.com/v1', model: 'gpt-x', key: secret, uids: '12, 34' },
   });
   const page = configHandler();
@@ -559,6 +567,7 @@ test('control panel saves sanitized settings, validates input and never echoes t
   const errors = bad.response.body.errors;
   assert.equal(errors.length, 4);
   assert.equal(bad.response.body.form.domain, 'bad domain!');
+  assert.equal(bad.response.body.status.domain, '');
   assert.equal(bad.response.body.form.aiKey, undefined);
   assert.doesNotMatch(JSON.stringify(bad.response.body), /sk-fresh-key/);
   assert.equal(stored.get(config.KEY), before);
@@ -663,4 +672,148 @@ test('control panel AI settings override environment and apply without reload', 
   await configHandler({}, { nav: 'on', allowExport: 'on', aiUids: '98', aiUrl: 'https://panel.invalid/v1', aiModel: 'panel-model' }).post();
   await assert.rejects(aiRequest().post(), PermissionError);
   assert.equal(spy.mock.callCount(), 1);
+});
+
+function withModelEnv(t) {
+  const vars = {
+    HYDRO_STUDY_REVIEW_AI_URL: 'https://inference.invalid/chat/completions',
+    HYDRO_STUDY_REVIEW_AI_MODEL: 'example-model',
+    HYDRO_STUDY_REVIEW_AI_KEY: 'fixture-key',
+    HYDRO_STUDY_REVIEW_AI_UIDS: '99',
+  };
+  for (const [name, value] of Object.entries(vars)) {
+    const original = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (original === undefined) delete process.env[name];
+      else process.env[name] = original;
+    });
+  }
+}
+
+function briefReply(body) {
+  const data = JSON.parse(JSON.parse(body).messages[1].content);
+  return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+    items: data.items.map(i => ({ id: i.id, finding: '判断 ' + i.id, advice: '建议 ' + i.id })),
+  }) } }] }));
+}
+
+test('detail pages attach one batched, cached AI brief per pending item and can disable it', async t => {
+  withModelEnv(t);
+  const spy = t.mock.method(global, 'fetch', async (url, req) => briefReply(req.body));
+  records = [
+    record(1, { pid: 3, status: 2, code: 'int main(){ return 0; } // pupil@example.org' }),
+    record(2, { pid: 3, status: 2, code: 'int main(){ return 1; }' }),
+    record(3, { pid: 3, status: 1, code: 'int main(){ return 2; }' }),
+  ];
+  const first = (await request({ pid: 'P3' })).body;
+  assert.equal(spy.mock.callCount(), 1);
+  const raw = spy.mock.calls[0].arguments[1].body;
+  const payload = JSON.parse(JSON.parse(raw).messages[1].content);
+  assert.ok(payload.items.length <= 6);
+  assert.equal(payload.items[0].id, 'summary');
+  assert.equal(payload.items.filter(i => i.kind === 'submission').length, 2);
+  assert.ok(payload.items.some(i => i.kind === 'focus'));
+  assert.ok(payload.items.some(i => i.kind === 'topic'));
+  assert.doesNotMatch(raw, /student-name|91234|test-class|pupil@example|fixture-key/);
+  const report = first.report;
+  const group = report.groups[0];
+  assert.equal(report.aiSummary.finding, '判断 summary');
+  assert.equal(group.rows.length, 3);
+  assert.equal(group.aiBrief.finding, '判断 r' + group.rows[1].id);
+  assert.equal(group.rows[1].aiBrief.advice, '建议 r' + group.rows[1].id);
+  assert.equal(group.rows[2].aiBrief, undefined);
+  assert.equal(report.focus[0].aiBrief.finding, '判断 f0');
+  assert.equal(report.topics[0].aiBrief.advice, '建议 t0');
+  assert.equal(first.autoCompare, true);
+
+  // Cached content does not call the model again.
+  await request({ pid: 'P3' });
+  assert.equal(spy.mock.callCount(), 1);
+  // Disabling automatic briefs keeps local rule text.
+  stored.set(config.KEY, { autoAi: false });
+  const local = (await request({ pid: 'P3' })).body;
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(local.report.aiSummary, undefined);
+  assert.equal(local.report.groups[0].rows[1].aiBrief, undefined);
+  assert.ok(local.report.groups[0].rows[1].direction);
+  // autoCompare off is reflected for the template.
+  stored.set(config.KEY, { autoCompare: false });
+  assert.equal((await request({ pid: 'P3' })).body.autoCompare, false);
+});
+
+test('overview pending problems get AI briefs, and students never trigger AI', async t => {
+  withModelEnv(t);
+  const send = t.mock.method(global, 'fetch', async (url, req) => briefReply(req.body));
+  records = [record(1, { status: 2, code: 'int bad;' }), record(2, { status: 2, code: 'int worse;' })];
+  const o = (await request({ view: 'overview' })).body;
+  assert.equal(send.mock.callCount(), 1);
+  const payload = JSON.parse(JSON.parse(send.mock.calls[0].arguments[1].body).messages[1].content);
+  assert.equal(payload.items[0].id, 'summary');
+  assert.equal(payload.items[1].kind, 'submission');
+  assert.equal(payload.items[1].source, 'int worse;');
+  assert.equal(o.overview.summary.aiSummary.finding, '判断 summary');
+  assert.equal(o.overview.rows[0].outcome, 'pending');
+  assert.equal(o.overview.rows[0].aiBrief.finding, '判断 r' + String(records[1]._id));
+  assert.equal(o.autoCompare, true);
+
+  // Students never call the model even when they may open the page.
+  stored.set(config.KEY, { students: true });
+  permissions = new Set(['VIEW_PROBLEM', 'VIEW_CONTEST', 'VIEW_HOMEWORK']);
+  const before = send.mock.callCount();
+  const pupil = { _id: 91234, uname: 'pupil' };
+  const own = (await request({ view: 'overview', student: '' }, pupil)).body;
+  assert.equal(send.mock.callCount(), before);
+  assert.equal(own.overview.summary.aiSummary, undefined);
+  assert.equal(own.ai, undefined);
+});
+
+test('automatic brief failures degrade to local text and config validates usage limits', async t => {
+  withModelEnv(t);
+  const spy = t.mock.method(global, 'fetch', async () => new Response('unavailable', { status: 503 }));
+  records = [record(1, { status: 2, code: 'int x;' })];
+  const body = (await request()).body;
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(body.report.aiSummary, undefined);
+  assert.equal(body.report.groups[0].rows[0].aiBrief, undefined);
+  assert.ok(body.report.groups[0].rows[0].direction);
+
+  privs.add(PRIV.PRIV_EDIT_SYSTEM);
+  const bad = configHandler({}, { autoLimit: '13', cacheMinutes: '-1', nav: 'on', allowExport: 'on' });
+  await bad.post();
+  assert.equal(bad.response.body.errors.length, 2);
+  assert.equal(stored.get(config.KEY), undefined);
+  const good = configHandler({}, { autoAi: 'on', autoLimit: '3', cacheMinutes: '0', autoCompare: 'on', nav: 'on', allowExport: 'on' });
+  await good.post();
+  assert.equal(stored.get(config.KEY).autoLimit, 3);
+  assert.equal(stored.get(config.KEY).cacheMinutes, 0);
+  assert.equal(stored.get(config.KEY).autoAi, true);
+  assert.equal(stored.get(config.KEY).autoCompare, true);
+});
+
+test('overview and detail share cached AI briefs and manual deep diagnosis is cached', async t => {
+  withModelEnv(t);
+  const spy = t.mock.method(global, 'fetch', async (url, req) => {
+    const data = JSON.parse(JSON.parse(req.body).messages[1].content);
+    if (data.items) return briefReply(req.body);
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ summary: '原因', issues: [] }) } }] }));
+  });
+  records = [record(1, { status: 2, code: 'int broken;' })];
+  const detail = (await request()).body;
+  const rowId = detail.report.groups[0].rows[0].id;
+  assert.equal(spy.mock.callCount(), 1);
+  assert.equal(detail.report.groups[0].rows[0].aiBrief.finding, '判断 r' + rowId);
+  const overview = (await request({ view: 'overview' })).body;
+  assert.equal(overview.overview.rows[0].aiBrief.finding, '判断 r' + rowId);
+  assert.equal(overview.overview.summary.aiSummary.finding, '判断 summary');
+  assert.equal(spy.mock.callCount(), 1);
+
+  const first = aiRequest();
+  await first.post();
+  assert.equal(spy.mock.callCount(), 2);
+  assert.equal(first.response.body.answer.summary, '原因');
+  const second = aiRequest();
+  await second.post();
+  assert.equal(spy.mock.callCount(), 2);
+  assert.equal(second.response.body.answer.summary, '原因');
 });
