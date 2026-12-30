@@ -96,7 +96,7 @@ export HYDRO_STUDY_REVIEW_AI_UIDS='12,34'
 
 ```sh
 addon="$HOME/.hydro/addons/hydrooj-study-review"
-git clone --branch study-review-1.2 https://github.com/shrimp-211/hydrooj-study-review.git "$addon"
+git clone --branch main https://github.com/shrimp-211/hydrooj-study-review.git "$addon"
 hydrooj addon add "$addon"
 hydrooj addon list
 ```
@@ -115,7 +115,15 @@ hydrooj addon list
 
 **域配置**默认由环境变量 `HYDRO_STUDY_REVIEW_DOMAIN` 指定（未设置时为 `demo`），也可在控制面板「学情复盘配置」中填写“生效域 ID”，面板值优先于环境变量。显式将环境变量设为空值且面板留空会关闭入口。若旧版手改过 `DOMAIN`，请在更新前把原值转移到环境变量或控制面板。
 
-**更新**前备份旧目录并记录当前版本。Git 安装在确认工作区干净后执行 `git -C "$addon" fetch origin`，首次切换本版本执行 `git -C "$addon" switch study-review-1.2`，已在该分支时执行 `git -C "$addon" pull --ff-only`。离线安装可将新包解压至空目录，核对内容后替换原路径，保留旧目录备份。原路径已注册时无需再次添加。
+**更新**前备份旧目录并记录当前版本。最新代码在 `main` 分支，Git 安装时在确认工作区干净后执行：
+
+```sh
+git -C "$addon" fetch origin
+git -C "$addon" checkout main
+git -C "$addon" pull --ff-only origin main
+```
+
+若旧安装仍在 `study-review-1.2` 等分支，请先执行 `git -C "$addon" checkout main` 再拉取；`study-review-1.2` 分支不再更新。离线安装可将新包解压至空目录，核对内容后替换原路径，保留旧目录备份。原路径已注册时无需再次添加。
 
 安装、更新或切换域后重启 Hydro Web 服务并检查日志。若使用 PM2 且进程名确为 `hydrooj`，可执行 `pm2 restart hydrooj --update-env`。多实例部署需同步所有 Web 实例的目录和环境变量。容器部署需持久化插件与 Hydro 配置，在 Web 容器内注册。评测机无需重启。
 
@@ -125,7 +133,7 @@ hydrooj addon list
 
 上线前用测试域核对以下场景。
 
-1. 教师能打开页面，普通学生无法访问页面或导出。核对分组作业、封榜比赛和隐藏题。
+1. 教师能打开页面；未开启“允许学生查看学情复盘”时学生无法访问页面或导出，开启后学生只能查看本人记录。核对分组作业、封榜比赛和隐藏题。
 2. 用已知的 `CE → WA → AC`、`WA → ?`、`AC → WA` 记录核对状态、日期、测试点和改动行号。
 3. 选择同一天作为起止日期，前后翻页，点进单题并返回。新增一次提交后，从原页面导出 TXT，对照原样本。
 4. 仅在测试域用模拟代码试查 AI 诊断，核对目标版本、对照、题面缺失、行号匹配和模型服务不可用时的提示。
