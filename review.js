@@ -1,6 +1,12 @@
 'use strict';
 
 const MAX_SOURCE = 32768;
+const UTC_OFFSET_MS = 8 * 3600000;
+
+function localTime(id) {
+  return new Date(id.getTimestamp().getTime() + UTC_OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ');
+}
+
 const guidance = {
   boundary: ['临界值与循环边界', '分别手推小于、等于和大于边界的输入，解释循环最后一次访问的位置。', '换一道区间统计题，先说清端点是否包含，再提交并解释反例。'],
   width: ['整数范围与中间结果', '计算结果上界和每次乘法的上界，检查是否在运算前就需要提升类型。', '做一道大数累加变式，写出最大合法输入及预期输出。'],
@@ -17,7 +23,8 @@ const guidance = {
 };
 
 function compilerKey(texts) {
-  const first = (texts || []).filter(x => typeof x === 'string').join('\n').slice(0, 8192)
+  const first = (Array.isArray(texts) ? texts.slice(0, 4) : [])
+    .filter(x => typeof x === 'string').map(x => x.slice(0, 8192)).join('\n').slice(0, 8192)
     .split('\n').find(line => /error:|错误[:：]/i.test(line)) || '';
   if (/not declared|undeclared|not defined|未声明/i.test(first)) return 'declaration';
   if (/cannot convert|no matching function|invalid operands|类型不匹配/i.test(first)) return 'types';
@@ -31,7 +38,7 @@ function source(r) {
 
 function features(code) {
   // Lexical indicators only; remove comments and quoted literals before counting.
-  const s = code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, ' ');
+  const s = code.replace(/\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, ' ');
   return [
     ['循环', /\b(?:for|while)\s*\(/], ['下标或数组声明', /\w\s*\[/],
     ['排序函数', /\b(?:stable_)?sort\s*\(/], ['二分库函数', /\b(?:lower_bound|upper_bound|binary_search)\s*\(/],
@@ -40,14 +47,14 @@ function features(code) {
 }
 
 function singleEdit(oldCode, newCode) {
-  const tokens = /\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\blong\s+long\b|\w+|<<|>>|[!<>=]=|\S/g;
+  const tokens = /\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\blong\s+long\b|\w+|<<|>>|[!<>=]=|\S/g;
   const a = oldCode.match(tokens) || [], b = newCode.match(tokens) || [];
   if (a.length !== b.length) return null;
   const i = a.findIndex((v, j) => v !== b[j]);
   if (i < 0 || a.some((v, j) => j !== i && v !== b[j])) return null;
   const ops = ['<', '>', '<=', '>=', '==', '!='];
   if (ops.includes(a[i]) && ops.includes(b[i])) return { key: 'boundary', label: `${a[i]} → ${b[i]}` };
-  if (a[i] === 'int' && b[i] === 'long long') return { key: 'width', label: 'int → long long' };
+  if (a[i] === 'int' && /^long\s+long$/.test(b[i])) return { key: 'width', label: 'int → long long' };
   return null;
 }
 
@@ -77,26 +84,35 @@ function analyze(input) {
     if (seen.has(String(r._id))) continue;
     seen.add(String(r._id));
     if (!grouped.has(r.pid)) grouped.set(r.pid, []);
-    grouped.get(r.pid).unshift(entry);
+    grouped.get(r.pid).push(entry);
   }
-  const report = { total: seen.size, passed: 0, recovered: 0, pending: 0, unknown: 0, readable: 0, groups: [] };
+  const report = {
+    total: seen.size, passed: 0, recovered: 0, pending: 0, regressed: 0, unjudged: 0,
+    unknown: 0, readable: 0, groups: [],
+  };
+  if (input.length) {
+    report.start = localTime(input.at(-1).record._id);
+    report.end = localTime(input[0].record._id);
+  }
   for (const attempts of grouped.values()) {
+    attempts.reverse();
+    // Ignore unjudged rows for the outcome, but preserve them in the timeline.
+    const last = attempts.findLastIndex(a => a.status !== '?');
     const p = attempts[0].problem;
-    const g = { pid: p.pid || String(p.docId), title: p.title, rows: [] };
+    const g = { docId: p.docId, pid: p.pid || String(p.docId), title: p.title, rows: [] };
     const used = new Map(), failed = new Set();
     let passed = false, recovered = false;
-    for (const [i, { record: r, status, accepted }] of attempts.entries()) {
+    for (const [i, { record: r, status }] of attempts.entries()) {
       const next = attempts[i + 1];
       const code = source(r);
       const cpp = /^(?:cpp|cc|c\+\+|c(?:\d+)?$|g\+\+)/i.test(r.lang);
       const clues = code && cpp ? features(code) : [];
       if (code) report.readable++;
       for (const name of clues) used.set(name, used.get(name) || status === 'AC');
-      const tests = r.testCases || [];
       const row = {
-        id: String(r._id), date: r._id.getTimestamp().toISOString().slice(0, 19).replace('T', ' '),
-        status, lang: r.lang, score: Number.isFinite(r.score) ? r.score : '—',
-        tests: tests.length ? `${tests.filter(t => t.status === accepted).length}/${tests.length}` : '—',
+        id: String(r._id), date: localTime(r._id),
+        status, lang: r.lang, score: status !== '?' && Number.isFinite(r.score) ? r.score : '—',
+        tests: r.testTotal > 0 ? `${r.testPassed}/${r.testTotal}` : '—',
         change: change(attempts[i - 1]?.record, r), features: clues.join('、'),
       };
       if (status === '?') report.unknown++;
@@ -120,9 +136,9 @@ function analyze(input) {
         item.count++;
         if (!failed.has(key)) item.problems++;
         failed.add(key);
-        if (!next) {
+        if (i === last) {
+          if (!item.pending) item.example = row.id;
           item.pending++;
-          item.example = row.id;
           report.pending++;
         }
       }
@@ -130,29 +146,50 @@ function analyze(input) {
     }
     if (passed) report.passed++;
     if (recovered) report.recovered++;
-    for (const name of new Set(p.tag || [])) count(tags, name, passed);
+    if (last < 0) {
+      g.outcome = 'unknown';
+      g.label = '暂无有效结果';
+      report.unjudged++;
+    } else if (attempts[last].status === 'AC') {
+      g.outcome = 'passed';
+      g.label = recovered ? '已改对' : '已通过';
+    } else {
+      g.outcome = 'pending';
+      g.label = passed ? '通过后再出错' : '待复盘';
+      if (passed) report.regressed++;
+    }
+    for (const name of new Set(Array.isArray(p.tag) ? p.tag : [])) count(tags, name, passed);
     for (const [name, ac] of used) count(signals, name, ac);
     g.sequence = g.rows.map(x => x.status).join(' → ');
+    g.preview = g.rows.length > 6 ? '… → ' + g.rows.slice(-6).map(x => x.status).join(' → ') : g.sequence;
     report.groups.push(g);
   }
+  report.solved = report.passed - report.regressed;
+  // Stable order within each category keeps the most recent problem first.
+  const priority = { pending: 0, unknown: 1, passed: 2 };
+  report.groups.sort((a, b) => priority[a.outcome] - priority[b.outcome]);
   report.focus = [...issues.values()].sort((a, b) => b.pending - a.pending || b.problems - a.problems);
   report.tags = [...tags.values()];
   report.signals = [...signals.values()];
-  report.summary = `${report.total} 次提交，涉及 ${report.groups.length} 题。${report.passed} 题有通过记录，其中 ${report.recovered} 题先错后通过。${report.pending} 题本页最后一次仍有错误。`;
-  report.next = report.focus.length ? '先复盘以下问题，再用不同背景的新题验证。'
+  report.summary = `${report.total} 次提交，涉及 ${report.groups.length} 题。${report.passed} 题有通过记录，其中 ${report.recovered} 题先错后通过。${report.pending} 题最近一次有效评测仍有错误。`;
+  report.next = report.pending ? '先重现最近仍有错误的题目，核对反例后再提交。'
+    : report.focus.length ? '本页出现过的错误都已有后续通过记录，可换一道同类题验证。'
     : report.passed ? '换一道同类新题，要求先解释边界和复杂度，独立实现后隔周复测。' : '有效证据不足，请核对范围或等待评测完成。';
   return report;
 }
 
 function toText(r) {
   const lines = ['学情复盘 · 当前样本（不代表完整历史或独立掌握程度）', r.summary,
+    `最近有效结果为通过 ${r.solved} 题，通过后再出错 ${r.regressed} 题，暂无有效结果 ${r.unjudged} 题。`,
     `可分析源码 ${r.readable} 条，未计成败 ${r.unknown} 条。`, r.next];
-  for (const f of r.focus) lines.push('', `${f.name}：${f.problems} 题 / ${f.count} 次`, `练习：${f.tip}`, `验收：${f.check}`);
+  for (const f of r.focus) lines.push('', `${f.name}：${f.problems} 题 / ${f.count} 次，待复盘 ${f.pending} 题`, `练习：${f.tip}`, `验收：${f.check}`);
   lines.push('', '题目标签（有通过记录的题数 / 涉及题数）');
   for (const t of r.tags) lines.push(`${t.name}：${t.passed}/${t.total}`);
-  lines.push('', '按题复盘（旧 → 新）');
-  for (const g of r.groups) lines.push(`${g.pid}：${g.sequence}`);
+  lines.push('', 'C/C++ 代码线索（含该线索的通过题数 / 涉及题数）');
+  for (const t of r.signals) lines.push(`${t.name}：${t.passed}/${t.total}`);
+  lines.push('', '按题复盘（旧 → 新，? 不计成败）');
+  for (const g of r.groups) lines.push(`${g.pid}（${g.label}）：${g.sequence}`);
   return lines.join('\r\n');
 }
 
-module.exports = { analyze, toText, MAX_SOURCE };
+module.exports = { analyze, toText, MAX_SOURCE, UTC_OFFSET_MS };

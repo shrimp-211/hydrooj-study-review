@@ -1,88 +1,149 @@
 {% extends "layout/basic.html" %}
 {% block content %}
+{% include "study_review_style.html" %}
 <div class="row"><div class="medium-12 columns">
-  <div class="section">
-    <div class="section__header"><h1 class="section__title">学情复盘</h1></div>
-    <div class="section__body">
+  <div class="sr-review">
+    <section class="section sr-panel">
+      <div class="sr-heading">
+        <h1>学情复盘</h1>
+        <span class="sr-muted">北京时间 · UTC+8</span>
+      </div>
       <form method="get" action="{{ url('study_review') }}">
-        <div class="row">
-          <div class="medium-4 columns"><label>学生 UID 或用户名
-            <input name="student" class="textbox" required maxlength="80" value="{{ student }}" autocomplete="off">
-          </label></div>
-          <div class="medium-5 columns"><label>已结束的比赛 / 作业 ID（留空查普通练习）
-            <input name="tid" class="textbox" value="{{ tid }}" maxlength="24" pattern="[a-fA-F0-9]{24}" placeholder="活动网址末尾的 24 位 ID">
-          </label></div>
-          <div class="medium-3 columns"><label>每页提交数
+        <div class="sr-filters">
+          <label>学生 UID 或用户名
+            <input name="student" class="textbox" required maxlength="80" value="{{ student }}" autocomplete="off" placeholder="输入 UID 或用户名">
+          </label>
+          <label>比赛 / 作业 ID
+            <input name="tid" class="textbox" value="{{ tid }}" maxlength="24" pattern="[a-fA-F0-9]{24}" placeholder="留空查询普通练习">
+          </label>
+          <label>题号
+            <input name="pid" class="textbox" maxlength="80" value="{{ pid }}" placeholder="全部题目">
+          </label>
+          <label>起始日期
+            <input name="from" type="date" class="textbox" min="1970-01-01" max="2105-12-31" value="{{ from }}">
+          </label>
+          <label>结束日期
+            <input name="to" type="date" class="textbox" min="1970-01-01" max="2105-12-31" value="{{ to }}">
+          </label>
+          <label>每页提交
             <select name="size" class="select">
               {% for choice in ['25', '50', '100'] %}<option value="{{ choice }}"{% if size == choice %} selected{% endif %}>{{ choice }} 条</option>{% endfor %}
             </select>
-          </label></div>
+          </label>
         </div>
-        <button type="submit" class="primary button">分析提交</button>
-        <a class="button" href="{{ url('study_review') }}">重置</a>
+        <div class="sr-actions">
+          <button type="submit" class="primary button">分析提交</button>
+          <a class="button" href="{{ url('study_review') }}">重置</a>
+          <span class="sr-muted">仅查本域可见记录。仅支持已结束、未封榜的个人比赛或作业。</span>
+        </div>
       </form>
-      <p>仅分析本域可见记录。比赛与作业按活动分别查询，不含进行中、封榜或团队活动。</p>
-    </div>
-  </div>
-  {% if report %}
-    <div class="section">
-      <div class="section__header"><h2 class="section__title">{{ uname }} · UID {{ uid }} / {{ scope }}</h2></div>
-      <div class="section__body typo">
-        {% if report.total %}
-          <p><strong>{{ report.summary }}</strong></p>
-          <p>可分析源码 {{ report.readable }} 条；{{ report.unknown }} 条未计成败（待评测、系统错误或其他状态）。本页按题归组，不跨页推断首次通过或独立完成情况。</p>
-          <p><a href="{{ url('study_review', query={student: uid, tid: tid, size: size, before: before, format: 'txt'}) }}">导出本页文字摘要</a></p>
-        {% else %}<p>这个范围内暂无可见记录。请核对学生及活动 ID，或更换查询范围。</p>{% endif %}
-        {% if before %}<a class="button" href="{{ url('study_review', query={student: uid, tid: tid, size: size}) }}">回到最新</a>{% endif %}
-        {% if next %}<a class="button" href="{{ url('study_review', query={student: uid, tid: tid, size: size, before: next}) }}">查看更早提交</a>{% endif %}
+    </section>
+
+    {% if report %}
+    <section class="section sr-panel">
+      <div class="sr-heading">
+        <h2>{{ uname }} <span class="sr-muted">UID {{ uid }} · {{ scope }}</span></h2>
+        {% if download %}<a class="sr-link" href="{{ url('study_review', query=download) }}">导出本页 TXT</a>{% endif %}
       </div>
-    </div>
-    {% if report.total %}
-      <div class="section">
-        <div class="section__header"><h2 class="section__title">下一步练什么</h2></div>
-        <div class="section__body typo">
-          <p>{{ report.next }} 以下是排查方向，不是已确认的错误原因。</p>
-          {% for item in report.focus %}
-            <h3>{{ loop.index }}. {{ item.name }}</h3>
-            <p>涉及 {{ item.problems }} 题、{{ item.count }} 次提交；{{ item.pending }} 题最后一次仍有此类错误。 <a href="{{ url('record_detail', rid=item.example) }}">查看原提交</a></p>
-            <p><strong>练习：</strong>{{ item.tip }}<br><strong>验收：</strong>{{ item.check }}</p>
-          {% endfor %}
+      {% if report.total %}
+        <div class="sr-metrics">
+          <div><span>本页提交</span><strong>{{ report.total }}</strong></div>
+          <div><span>涉及题目</span><strong>{{ report.groups.length }}</strong></div>
+          <div class="sr-passed"><span>最新有效通过</span><strong>{{ report.solved }}</strong></div>
+          <div class="sr-pending"><span>待复盘</span><strong>{{ report.pending }}</strong></div>
         </div>
-      </div>
-      <div class="section">
-        <div class="section__header"><h2 class="section__title">知识点证据</h2></div>
-        <div class="section__body typo">
-          <p>题目标签表示练习范围，不能证明用了该算法。代码线索只识别部分 C/C++ 写法。重复提交不增加题数。</p>
+        <p>本页 {{ report.passed }} 题曾通过，其中 {{ report.recovered }} 题先错后通过。待复盘题中有 {{ report.regressed }} 题通过后再出错。{{ report.unjudged }} 题暂无有效结果。</p>
+        <p class="sr-muted">{{ report.start }} 至 {{ report.end }} · 可分析源码 {{ report.readable }} 条 · {{ report.unknown }} 条未计成败。每题以本页最近一次有效评测为准，跨页记录分开计算。</p>
+      {% else %}
+        <p>本页暂无可见记录。请核对学生、题号和日期范围，或尝试翻页。</p>
+      {% endif %}
+      {% if report.total %}
+        <nav class="sr-actions sr-jump" aria-label="复盘内容">
+          <a class="sr-link" href="#sr-history">逐题回看</a>
+          <a class="sr-link" href="#sr-practice">练习建议</a>
+          <a class="sr-link" href="#sr-signals">知识点证据</a>
+        </nav>
+      {% endif %}
+      {% if paged or newer or older or pid %}
+        <nav class="sr-actions" aria-label="提交翻页">
+          {% if paged %}<a class="button" href="{{ url('study_review', query=latest) }}">回到最新</a>{% endif %}
+          {% if newer %}<a class="button" href="{{ url('study_review', query=newer) }}">较新一页</a>{% endif %}
+          {% if older %}<a class="button" href="{{ url('study_review', query=older) }}">较早一页</a>{% endif %}
+          {% if pid %}<a class="sr-link" href="{{ url('study_review', query={student:uid, tid:tid, size:size, from:from, to:to}) }}">查看全部题目</a>{% endif %}
+        </nav>
+      {% endif %}
+    </section>
+    {% if report.total %}
+    <div class="sr-columns">
+      <section class="section sr-panel">
+        <h2 id="sr-history">逐题回看</h2>
+        <p class="sr-muted">待复盘的题排在前面。展开看提交过程，点击评测结果查看原提交。? 表示评测中、系统错误等未计成败的状态。</p>
+        {% for g in report.groups %}
+        <details class="sr-item"{% if loop.first %} open{% endif %}>
+          <summary>
+            <strong>{{ g.pid }} · {{ g.title }}</strong>
+            <span class="sr-badge sr-{{ g.outcome }}">{{ g.label }}</span>
+            <span class="sr-seq">{{ g.rows.length }} 次提交　{{ g.preview }}</span>
+          </summary>
+          <ol class="sr-timeline">
+            {% for row in g.rows %}
+              <li>
+                <div class="sr-row">
+                  <a class="sr-badge {% if row.status == 'AC' %}sr-passed{% elif row.status != '?' %}sr-pending{% endif %}" href="{{ url('record_detail', rid=row.id) }}">{{ row.status }}</a>
+                  <time>{{ row.date }}</time>
+                  <span>{{ row.lang }}</span>
+                  {% if row.score != '—' %}<span>{{ row.score }} 分</span>{% endif %}
+                  {% if row.tests != '—' %}<span>测试点 {{ row.tests }}</span>{% endif %}
+                </div>
+                <p class="sr-muted">{{ row.change }}{% if row.features %} · {{ row.features }}{% endif %}</p>
+                {% if row.direction %}<p>排查方向 · {{ row.direction }}{% if row.clue %}。{{ row.clue }}{% endif %}</p>{% endif %}
+              </li>
+            {% endfor %}
+          </ol>
+          {% if not pid %}<a class="sr-link" href="{{ url('study_review', query={student:uid, tid:tid, size:size, from:from, to:to, pid:g.docId}) }}">只看这道题的提交</a>{% endif %}
+        </details>
+        {% endfor %}
+      </section>
+      <aside>
+        <section class="section sr-panel">
+          <h2 id="sr-practice">下一步练什么</h2>
+          <p class="sr-muted">{{ report.next }}</p>
+          {% for item in report.focus %}
+          <details class="sr-item"{% if loop.first %} open{% endif %}>
+            <summary>
+              <strong>{{ item.name }}</strong>
+              {% if item.pending %}<span class="sr-badge sr-pending">{{ item.pending }} 题待复盘</span>{% endif %}
+              <span class="sr-seq">{{ item.problems }} 题 · {{ item.count }} 次提交</span>
+            </summary>
+            <p><strong>练习</strong>　{{ item.tip }}</p>
+            <p><strong>验收</strong>　{{ item.check }}</p>
+            <a class="sr-link" href="{{ url('record_detail', rid=item.example) }}">查看示例提交</a>
+          </details>
+          {% endfor %}
+          {% if report.focus.length %}<p class="sr-muted">建议供排查参考，具体原因需结合原题与代码核对。</p>{% endif %}
+        </section>
+        <section class="section sr-panel">
+          <h2 id="sr-signals">知识点证据</h2>
+          <p class="sr-muted">按题去重，显示有通过记录的题数 / 涉及题数。标签表示练习范围，代码线索只识别部分 C/C++ 写法。</p>
           {% for entries in [report.tags, report.signals] %}
             <h3>{{ '题库标签' if loop.first else '代码线索' }}</h3>
             {% if entries.length %}
-            <ul>{% for item in entries %}
-              <li><strong>{{ item.name }}</strong> · {{ item.passed }} / {{ item.total }} 题有通过证据。
-                {% if not item.passed %}先复现基础例题。{% elif item.passed == 1 %}仅单题通过，换题验证。{% else %}有跨题通过记录，可用新情境复测。{% endif %}
-              </li>
-            {% endfor %}</ul>
-            {% else %}<p>暂无可用证据。</p>{% endif %}
-          {% endfor %}
-        </div>
-      </div>
-      <div class="section">
-        <div class="section__header"><h2 class="section__title">逐题回看 · 旧到新</h2></div>
-        <div class="section__body typo">
-          <p>展开题目查看每次提交，点击状态返回 OJ 的评测详情。时间为 UTC。</p>
-          {% for g in report.groups %}
-            <details{% if loop.first %} open{% endif %}>
-              <summary><strong>{{ g.pid }} · {{ g.title }}</strong>　{{ g.sequence }}</summary>
-              <ol>{% for row in g.rows %}
-                <li><a href="{{ url('record_detail', rid=row.id) }}">{{ row.status }}</a> · {{ row.date }} · {{ row.lang }} · {{ row.score }} 分 · 测试点通过 {{ row.tests }}<br>
-                  {{ row.change }}{% if row.features %} · {{ row.features }}{% endif %}
-                  {% if row.direction %}<br>排查：{{ row.direction }}。{% endif %}{{ row.clue }}
+              <ul class="sr-evidence">
+                {% for item in entries %}
+                <li><span>{{ item.name }}</span>
+                  <progress max="{{ item.total }}" value="{{ item.passed }}" aria-label="{{ item.name }} 通过题数"></progress>
+                  <strong>{{ item.passed }} / {{ item.total }}</strong>
                 </li>
-              {% endfor %}</ol>
-            </details>
+                {% endfor %}
+              </ul>
+            {% else %}<p class="sr-muted">暂无可用证据。</p>{% endif %}
           {% endfor %}
-        </div>
-      </div>
+          <p class="sr-muted">单题通过后可换题验证。多题通过也不能证明已独立掌握。</p>
+        </section>
+      </aside>
+    </div>
     {% endif %}
-  {% endif %}
+    {% endif %}
+  </div>
 </div></div>
 {% endblock %}
