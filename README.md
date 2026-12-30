@@ -15,11 +15,11 @@
 
 ### 配置模型
 
-在 **Hydro Web 进程**的环境中设置参数，重启 Web 服务。使用兼容 Chat Completions 的非流式接口，发送 `model`、`messages`、`max_tokens` 和 `stream`，从 `choices[0].message.content` 读取 JSON 文本。服务必须能按提示输出结构化结果。
+在 **Hydro Web 进程**的环境中设置参数，重启 Web 服务。使用标准 OpenAI Chat Completions 非流式接口（`POST /chat/completions`）：请求发送 `model`、`messages`、`max_completion_tokens`、`stream: false` 和 `response_format: {"type":"json_object"}`，并以 `Authorization: Bearer` 鉴权；从 `choices[0].message.content` 读取 JSON 文本。服务必须支持 JSON 输出模式。
 
 | 环境变量 | 配置 |
 | --- | --- |
-| `HYDRO_STUDY_REVIEW_AI_URL` | 完整的 POST 地址，包含模型服务要求的路径，例如 `https://model.example.org/v1/chat/completions`。不自动拼接路径。仅回环地址允许 HTTP。不接受 URL 中的账号、密码、查询串、片段或重定向。 |
+| `HYDRO_STUDY_REVIEW_AI_URL` | 模型服务的基础地址或完整 POST 地址，例如 `https://api.openai.com/v1` 或 `https://model.example.org/v1/chat/completions`。未以 `/chat/completions` 结尾时自动拼接该路径。仅回环地址允许 HTTP。不接受 URL 中的账号、密码、查询串、片段或重定向。 |
 | `HYDRO_STUDY_REVIEW_AI_MODEL` | 服务端实际提供的模型名。缺少地址或模型名就关闭 AI。 |
 | `HYDRO_STUDY_REVIEW_AI_KEY` | 服务需要鉴权时设置。插件将其作为 Bearer 凭据发送。只放在服务端的私密环境配置中。 |
 | `HYDRO_STUDY_REVIEW_AI_UIDS` | 可选的教师 UID 白名单，以英文逗号分隔。未设置时沿用插件权限，显式为空时无人可用。白名单不能绕过域权限。 |
@@ -27,7 +27,7 @@
 例如，若同一台机器上已有兼容的本地推理服务，可按实际路径、模型名和教师 UID 调整以下配置。使用容器时，回环地址指向 Web 容器自身。
 
 ```sh
-export HYDRO_STUDY_REVIEW_AI_URL='http://127.0.0.1:11434/v1/chat/completions'
+export HYDRO_STUDY_REVIEW_AI_URL='http://127.0.0.1:11434/v1'
 export HYDRO_STUDY_REVIEW_AI_MODEL='your-model-id'
 export HYDRO_STUDY_REVIEW_AI_UIDS='12,34'
 ```
@@ -40,7 +40,7 @@ export HYDRO_STUDY_REVIEW_AI_UIDS='12,34'
 
 ## 查询与复盘
 
-默认入口为 [学情复盘](https://oj.yuanyicode.com/d/yuanyi__contestForPrimary/study-review)。其他域使用 `/d/<域 ID>/study-review`。只有配置的域会显示导航并允许访问。
+默认入口为 [学情复盘](https://oj.example.org/d/demo/study-review)。其他域使用 `/d/<域 ID>/study-review`。只有配置的域会显示导航并允许访问。
 
 | 查询项 | 用法 |
 | --- | --- |
@@ -94,7 +94,7 @@ hydrooj addon add "$addon"
 hydrooj addon list
 ```
 
-**域配置**默认为 `yuanyi__contestForPrimary`。如需更换，在 Hydro Web 进程环境中设置 `HYDRO_STUDY_REVIEW_DOMAIN` 为单个域 ID。显式设为空值会关闭入口。若旧版手改过 `DOMAIN`，请在更新前把原值转移到环境变量。
+**域配置**默认为 `demo`。如需更换，在 Hydro Web 进程环境中设置 `HYDRO_STUDY_REVIEW_DOMAIN` 为单个域 ID。显式设为空值会关闭入口。若旧版手改过 `DOMAIN`，请在更新前把原值转移到环境变量。
 
 **更新**前备份旧目录并记录当前版本。Git 安装在确认工作区干净后执行 `git -C "$addon" fetch origin`，首次切换本版本执行 `git -C "$addon" switch study-review-1.2`，已在该分支时执行 `git -C "$addon" pull --ff-only`。离线安装可将新包解压至空目录，核对内容后替换原路径，保留旧目录备份。原路径已注册时无需再次添加。
 

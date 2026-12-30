@@ -10,7 +10,7 @@ const { OVERVIEW_LIMIT, range, overviewPage, toCsv } = require('./overview');
 const ai = require('./diagnosis');
 
 // Addons load site-wide. Keep both navigation and direct requests scoped to this domain.
-const DOMAIN = (process.env.HYDRO_STUDY_REVIEW_DOMAIN ?? 'yuanyi__contestForPrimary').trim().toLowerCase();
+const DOMAIN = (process.env.HYDRO_STUDY_REVIEW_DOMAIN ?? 'demo').trim().toLowerCase();
 const problemFields = ['docId', 'domainId', 'title', 'pid', 'tag', 'hidden', 'owner', 'maintainer'];
 const required = [PERM.PERM_VIEW_PROBLEM, PERM.PERM_VIEW_RECORD, PERM.PERM_READ_RECORD_CODE];
 const verdicts = new Map([

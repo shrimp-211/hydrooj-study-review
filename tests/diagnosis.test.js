@@ -41,6 +41,11 @@ test('AI needs server configuration, supported transport and optional teacher me
     assert.equal(settings(41, { ...env, HYDRO_STUDY_REVIEW_AI_URL: url }), null);
   }
   assert.ok(settings(41, { ...env, HYDRO_STUDY_REVIEW_AI_URL: 'http://127.0.0.1:11434/v1/chat/completions' }));
+  const endpoint = url => settings(41, { ...env, HYDRO_STUDY_REVIEW_AI_URL: url }).url;
+  assert.equal(endpoint('https://api.openai.com/v1'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(endpoint('https://api.openai.com/v1/'), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(endpoint('https://api.openai.com'), 'https://api.openai.com/chat/completions');
+  assert.equal(endpoint('https://api.openai.com/v1/chat/completions/'), 'https://api.openai.com/v1/chat/completions');
 });
 
 test('only a readable failed version gets an offer, with a comparable AC preferred', () => {
@@ -63,6 +68,11 @@ test('outbound allowlist, exact line matching and safe field selection', async (
     assert.equal(req.headers.Authorization, 'Bearer not-a-real-key');
     const body = JSON.parse(req.body);
     assert.equal(body.model, 'test-model');
+    assert.equal(body.stream, false);
+    assert.equal(body.max_completion_tokens, 4096);
+    assert.equal(body.max_tokens, undefined);
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+    assert.match(body.messages[0].content, /JSON/);
     const payload = JSON.parse(body.messages[1].content);
     assert.equal(payload.comparison.when, 'later');
     assert.match(payload.target.source, /2\| for/);

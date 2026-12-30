@@ -16,6 +16,9 @@ function settings(uid, env = process.env) {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) return null;
   if (url.username || url.password || url.search || url.hash) return null;
+  // Accept a standard OpenAI base URL (e.g. https://api.openai.com/v1) or a full chat completions URL.
+  const path = url.pathname.replace(/\/+$/, '');
+  url.pathname = /\/chat\/completions$/i.test(path) ? path : path + '/chat/completions';
   return { url: url.href, host: url.host, model, key: env.HYDRO_STUDY_REVIEW_AI_KEY?.trim() };
 }
 
@@ -194,7 +197,8 @@ async function diagnose(config, uid, target, reference, statements, send = fetch
     const response = await send(config.url, {
       method: 'POST', headers, signal, redirect: 'error',
       body: JSON.stringify({
-        model: config.model, stream: false, max_tokens: 4096,
+        model: config.model, stream: false, max_completion_tokens: 4096,
+        response_format: { type: 'json_object' },
         messages: [{ role: 'system', content: instructions }, { role: 'user', content: JSON.stringify(data) }],
       }),
     });
