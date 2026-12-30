@@ -1,0 +1,13 @@
+<div class="sr-plan">
+  <strong>{{ g.reason }}</strong>
+  {% if g.baseline %}
+    <span class="sr-pair">
+      <a class="sr-link" href="{{ url('record_detail', rid=g.baseline) }}">{{ '上次 AC' if g.regressed else '改前' }}</a>
+      <span aria-hidden="true">→</span>
+      <a class="sr-link" href="{{ url('record_detail', rid=g.example) }}">{{ g.latest if g.regressed else '改后 AC' }}</a>
+    </span>
+  {% elif g.example %}
+    <a class="sr-link" href="{{ url('record_detail', rid=g.example) }}">查看 {{ g.latest }}</a>
+  {% endif %}
+  <p>{{ g.action }}</p>
+</div>

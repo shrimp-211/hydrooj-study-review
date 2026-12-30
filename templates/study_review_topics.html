@@ -1,0 +1,31 @@
+<section class="section sr-panel">
+  <h2 id="sr-topics">知识点复测</h2>
+  <p class="sr-muted">按题库标签归类，每题只计一次。换题首交通过仅指样本内先改对一题，随后另一题从首次提交起持续通过。无法据此判断是否独立完成。</p>
+  {% for t in topics %}
+    <details class="sr-item"{% if loop.first %} open{% endif %}>
+      <summary>
+        <strong>{{ t.name }}</strong>
+        <span class="sr-badge{% if t.pending %} sr-pending{% elif t.solved %} sr-passed{% endif %}">{{ t.label }}</span>
+        <span class="sr-seq">{{ t.total }} 题 · 最新通过 {{ t.solved }} · 待复盘 {{ t.pending }}{% if t.unknown %} · 暂无结果 {{ t.unknown }}{% endif %}</span>
+      </summary>
+      <p>{{ t.action }}</p>
+      {% if t.exercise %}
+        <p><strong>复测</strong>　{{ t.exercise.question }}</p>
+        <details class="sr-answer">
+          <summary>查看验收要点</summary>
+          <p>{{ t.exercise.check }}</p>
+        </details>
+      {% endif %}
+      {% if t.examples.length %}
+        <div class="sr-row">
+          {% for e in t.examples %}
+            {% if not loop.first %}<span aria-hidden="true">{{ '和' if t.pending else '→' }}</span>{% endif %}
+            <a class="sr-link" href="{{ url('record_detail', rid=e.id) }}">{{ e.pid }} · {{ e.status }}</a>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </details>
+  {% else %}
+    <p>可见题目暂无标签。</p>
+  {% endfor %}
+</section>
